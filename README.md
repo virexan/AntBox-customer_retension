@@ -152,7 +152,7 @@ antbox-customer-retention/
 
 ### Quick launch (uses precomputed `outputs/`)
 ```powershell
-git clone https://github.com/<your-username>/<your-repo>.git
+git clone https://github.com/virexan/AntBox-customer_retension.git antbox-customer-retention
 cd antbox-customer-retention
 python -m venv venv
 venv\Scripts\Activate.ps1
