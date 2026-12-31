@@ -1,0 +1,16 @@
+metric,value
+Original rows,1067371.0
+After missing customer IDs,824364.0
+After cancelled invoices,805620.0
+After invalid quantity and price,805549.0
+After missing invoice dates,805549.0
+Final clean rows,779425.0
+Missing customer ID rows removed,243007.0
+Cancelled invoice rows removed,18744.0
+Invalid quantity or price rows removed,71.0
+Missing invoice date rows removed,0.0
+Exact duplicate rows removed,26124.0
+Original revenue,19287250.568
+Clean revenue,17374804.268
+Unique customers,5878.0
+Wholesale customers flagged,59.0

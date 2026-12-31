@@ -1,0 +1,29 @@
+# Virtual environment (NEVER commit this — contains thousands of packages)
+venv/
+.venv/
+env/
+
+# Python cache & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Environment variables / secrets
+.env
+.streamlit/secrets.toml
+
+# Large data files (>40 MB; download Online Retail II separately and run src/data_cleaning.py)
+data/online_retail_II.xlsx
+outputs/clean_transactions.csv
+
+# Optional: uncomment below if you do NOT want to commit generated outputs either
+# outputs/*.csv
+# outputs/*.png

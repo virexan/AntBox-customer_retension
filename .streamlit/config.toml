@@ -1,0 +1,128 @@
+# RETENSA — Customer Retention Intelligence theme
+# Dual light/dark BI SaaS theme adapted from Streamlit's bi-dashboard template.
+# Appearance toggle remains available in Streamlit settings.
+
+[theme]
+font = "'Geist':https://fonts.googleapis.com/css2?family=Geist:wght@100..900&display=swap"
+headingFont = "'Geist':https://fonts.googleapis.com/css2?family=Geist:wght@100..900&display=swap"
+codeFont = "'Geist Mono':https://fonts.googleapis.com/css2?family=Geist+Mono:wght@100..900&display=swap"
+baseFontSize = 14
+baseFontWeight = 400
+codeFontSize = "13px"
+headingFontSizes = ["28px", "20px", "16px", "15px", "14px", "12px"]
+headingFontWeights = [650, 600, 600, 600, 500, 500]
+metricValueFontSize = "1.75rem"
+metricValueFontWeight = 650
+baseRadius = "0.5rem"
+buttonRadius = "0.45rem"
+showWidgetBorder = true
+showSidebarBorder = true
+linkUnderline = false
+paddingTop = "1rem"
+paddingBottom = "2.5rem"
+
+[theme.sidebar]
+paddingTop = "1rem"
+paddingBottom = "1.5rem"
+
+[theme.light]
+primaryColor = "#4F46E5"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F6FA"
+codeBackgroundColor = "#F5F6FA"
+textColor = "#111827"
+linkColor = "#4338CA"
+borderColor = "#E5E7EB"
+codeTextColor = "#374151"
+blueColor = "#2563EB"
+greenColor = "#16A34A"
+yellowColor = "#D97706"
+orangeColor = "#EA580C"
+redColor = "#DC2626"
+violetColor = "#7C3AED"
+grayColor = "#6B7280"
+chartCategoricalColors = [
+    "#4F46E5",
+    "#0F9D8A",
+    "#D97706",
+    "#DC2626",
+    "#16A34A",
+    "#2563EB",
+    "#7C3AED",
+    "#6B7280",
+]
+chartSequentialColors = [
+    "#EEF2FF",
+    "#E0E7FF",
+    "#C7D2FE",
+    "#A5B4FC",
+    "#818CF8",
+    "#6366F1",
+    "#4F46E5",
+    "#4338CA",
+    "#3730A3",
+    "#312E81",
+]
+dataframeBorderColor = "#E5E7EB"
+dataframeHeaderBackgroundColor = "#F9FAFB"
+dataframeHeaderTextColor = "#374151"
+
+[theme.dark]
+primaryColor = "#6366F1"
+backgroundColor = "#0B0D14"
+secondaryBackgroundColor = "#141824"
+codeBackgroundColor = "#141824"
+textColor = "#F3F4F6"
+linkColor = "#A5B4FC"
+borderColor = "#252B3B"
+codeTextColor = "#D1D5DB"
+blueColor = "#60A5FA"
+greenColor = "#34D399"
+yellowColor = "#FBBF24"
+orangeColor = "#FB923C"
+redColor = "#F87171"
+violetColor = "#A78BFA"
+grayColor = "#9CA3AF"
+chartCategoricalColors = [
+    "#818CF8",
+    "#2DD4BF",
+    "#FBBF24",
+    "#F87171",
+    "#34D399",
+    "#60A5FA",
+    "#A78BFA",
+    "#9CA3AF",
+]
+chartSequentialColors = [
+    "#1E1B4B",
+    "#25225C",
+    "#2E2B70",
+    "#3730A3",
+    "#4338CA",
+    "#4F46E5",
+    "#6366F1",
+    "#818CF8",
+    "#A5B4FC",
+    "#C7D2FE",
+]
+dataframeBorderColor = "#252B3B"
+dataframeHeaderBackgroundColor = "#111520"
+dataframeHeaderTextColor = "#D1D5DB"
+
+[theme.light.sidebar]
+backgroundColor = "#F9FAFB"
+secondaryBackgroundColor = "#F1F3F7"
+codeBackgroundColor = "#F1F3F7"
+textColor = "#111827"
+borderColor = "#E5E7EB"
+primaryColor = "#4F46E5"
+linkColor = "#4338CA"
+
+[theme.dark.sidebar]
+backgroundColor = "#0F121B"
+secondaryBackgroundColor = "#171C2A"
+codeBackgroundColor = "#171C2A"
+textColor = "#F3F4F6"
+borderColor = "#252B3B"
+primaryColor = "#6366F1"
+linkColor = "#A5B4FC"
