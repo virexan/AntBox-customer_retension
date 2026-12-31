@@ -173,15 +173,6 @@ python tests/test_no_leakage.py
 
 ---
 
-## Deploying to Streamlit Community Cloud
-
-1. Push the repository to GitHub (`.gitignore` already excludes `venv/`, `data/online_retail_II.xlsx`, and `outputs/clean_transactions.csv`).
-2. Go to [share.streamlit.io](https://share.streamlit.io) → **New app**.
-3. Select your GitHub repository, branch `main`, and main file path: **`app/app.py`**.
-4. Click **Deploy**. The app installs only `requirements.txt` and loads from the committed precomputed files in `outputs/`.
-
----
-
 ## Key limitations & disclosures
 
 - **Exact LinearSHAP without `shap` package:** Closed-form interventional LinearSHAP matches `shap.LinearExplainer` to machine precision (`2.22e-16`) for standardized Logistic Regression while avoiding heavy `numba`/`llvmlite` build dependencies on Streamlit Cloud.
