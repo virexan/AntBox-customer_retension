@@ -1,62 +1,59 @@
-# RETENSA — Customer Retention Intelligence Platform
+# AntBox — Customer Retention Intelligence Dashboard (v2.0)
 
-**ANTBOX | Customer Churn Prediction, Revenue Exposure & Retention Strategy**
+**Customer Churn Prediction, Policy Optimization & Model Reliability**
 
-> *Understand churn. Protect revenue. Retain customers.*
+A focused, deployment-ready **Streamlit** decision-support application built on the **Online Retail II** dataset (`2009-12-01` to `2011-12-09`). It translates calibrated churn predictions and next-quarter spend forecasts into economically interpretable retention decisions across **exactly four navigation sections**.
 
-RETENSA transforms a historical retail transaction dataset (**Online Retail II**) into a business-oriented **Customer Retention Intelligence** dashboard built with **Python, Pandas, Scikit-learn, Streamlit, and Apache ECharts**.
-
-Instead of stopping at raw machine learning probabilities, this project connects **data cleaning → leak-free historical backtesting → calibrated churn prediction → revenue-at-risk analysis → prioritized retention campaigns → downloadable business reports**.
+> **Deployment-ready architecture:** All expensive model training, calibration, bootstrap prep, drift analysis, segment audits, spend forecasting, and exact LinearSHAP attributions are precomputed offline into compact CSV/JSON artifacts (`~1.54 MB` total in `outputs/`). The live app runs quickly on **Streamlit Community Cloud** without requiring the 45 MB raw Excel file or the 75 MB cleaned transactions file at runtime.
 
 ---
 
-## What this project does (at a glance)
+## Application sections (4 pages)
 
-| Stakeholder | What they can do in RETENSA |
-|---|---|
-| **Business Owner / CEO** | See how many customers are at risk, total historical revenue exposure, retention vs. churn split, activity trends, and auto-generated executive insights. |
-| **Marketing / Customer Success** | Filter/search individual customers, inspect purchase history, prioritize outreach using a transparent 0–100 score, simulate campaign ROI, and export campaign-ready CSVs. |
-| **Data Analyst / Evaluator** | Inspect ROC-AUC, PR-AUC, Brier Score, Accuracy, Precision, Recall, F1, Confusion Matrix, ROC/PR/Calibration curves, standardized coefficients, and rolling backtests (March & June 2011). |
+1. **Executive Overview** — Dataset summary, verified Logistic Regression vs. Recency Baseline performance, 365d/90d churn definition, and business objective.
+2. **Retention Policy Simulator** — Live sidebar controls (`Campaign budget (£)`, `Offer cost (£)`, `Profit margin (%)`, `Retention save rate (%)`, and value basis), comparing **Policy A (Heuristic)**, **Policy B (Churn Only)**, and **Policy C (Expected Value)** with expected vs. retrospective simulated profit, spend-vs-budget, expected saves, reproducible bootstrap 95% confidence intervals (`n=1,000`, `seed=42`), and a save-rate × margin break-even heatmap.
+3. **Customer Decision Explorer** — Search/select any actual June 2011 evaluation customer (`4,338` total) to inspect risk profile, `TARGET` / `SKIP` economic recommendation under the active budget, expected retention value, predicted next-90-day spend with 90% prediction intervals, and individual exact LinearSHAP explanations.
+4. **Model Reliability & Explainability** — 30-bin probability calibration (Raw vs. Platt vs. Isotonic fitted strictly on March 2011 OOF), in-time 5-fold CV vs. out-of-time test validation, temporal drift (**PSI & KS** for `Q4 2010 vs Q1–Q3 2010` and `June 2011 vs March 2011`), 3 segment audits (`Wholesale vs Retail`, `Single-purchase vs Repeat`, `UK vs International`), retained-customer spend forecasting + Wholesale Q1 intervals, and global SHAP beeswarm & importance plots.
 
 ---
 
-## End-to-end workflow diagram
+## Architecture & workflow diagram
 
 ```mermaid
 flowchart TD
-    A["Raw Data<br/>data/online_retail_II.xlsx<br/>(1,067,371 rows)"] --> B["Data Cleaning<br/>src/data_cleaning.py"]
-    A --> C["Rolling Backtesting<br/>src/backtesting.py"]
+    A["Raw Data<br/>data/online_retail_II.xlsx<br/>(1,067,371 rows)"] --> B["src/data_cleaning.py"]
+    A --> C["src/backtesting.py"]
 
-    B --> B1["outputs/clean_transactions.csv<br/>(779,425 rows, 41 countries)"]
-    B --> B2["outputs/customer_data.csv<br/>(5,878 customers, 59 wholesale)"]
+    B --> B1["outputs/clean_transactions.csv<br/>(779,425 rows · gitignored)"]
+    B --> B2["outputs/customer_data.csv<br/>(5,878 customers)"]
     B --> B3["outputs/data_quality_report.csv"]
 
-    C --> C1["outputs/backtest_1.csv<br/>Cutoff: 2011-03-01 (Train)<br/>4,276 customers · 63.21% churn"]
-    C --> C2["outputs/backtest_2.csv<br/>Cutoff: 2011-06-01 (Test)<br/>4,338 customers · 63.42% churn"]
-    C --> T["Leakage Check<br/>tests/test_no_leakage.py"]
-    C1 & C2 --> T
+    C --> C1["outputs/backtest_1.csv<br/>2011-03-01 (Train · 4,276)"]
+    C --> C2["outputs/backtest_2.csv<br/>2011-06-01 (Test · 4,338)"]
+    C1 & C2 --> T["tests/test_no_leakage.py"]
 
-    C1 & C2 --> D["Model Training & Evaluation<br/>src/model_training.py<br/>(StandardScaler + Logistic Regression)"]
+    C1 & C2 --> D["src/model_training.py<br/>(Logistic Regression vs Baseline)"]
     D --> D1["outputs/model_metrics.csv"]
     D --> D2["outputs/predictions.csv"]
     D --> D3["outputs/calibration.png"]
 
-    D2 & B1 --> E["Retention Strategy Simulation<br/>src/retention_strategy.py<br/>(Heuristic vs Churn Only vs EV)"]
+    D2 & B1 --> E["src/retention_strategy.py<br/>(Policy A / B / C Benchmark)"]
     E --> E1["outputs/retention_results.csv"]
     E --> E2["outputs/targets_*.csv"]
 
-    B1 & B2 & B3 & C1 & C2 & D1 & D2 & D3 & E1 & E2 --> F["Analytics Core<br/>app/analytics.py<br/>(Risk tiers, segments, priority score,<br/>ROI simulator, ML diagnostics, exports)"]
-    F --> G["Interactive Charts<br/>app/charts.py<br/>(Apache ECharts 6.1)"]
-    F & G --> H["Streamlit Dashboard<br/>app/app.py<br/>(.streamlit/config.toml)"]
+    B1 & C1 & C2 & D1 & D2 & B3 & E1 --> P["src/precompute_dashboard.py<br/>(Offline · Calibration, LinearSHAP,<br/>Ridge Spend Model, PSI/KS, Segments)"]
+    P --> P1["outputs/eval_customers.csv (1.51 MB)"]
+    P --> P2["outputs/calibration_bins.csv"]
+    P --> P3["outputs/drift_report.csv & drift_distributions.csv"]
+    P --> P4["outputs/segment_audit.csv"]
+    P --> P5["outputs/dashboard_summary.json"]
 
-    H --> P1["Executive Overview"]
-    H --> P2["Customer Intelligence"]
-    H --> P3["Revenue Intelligence & ROI"]
-    H --> P4["Retention Strategies & Planner"]
-    H --> P5["Model Intelligence"]
-    H --> P6["Historical Backtesting"]
-    H --> P7["Reports & Exports (6 CSVs + Excel)"]
-    H --> P8["Data Quality & Methodology"]
+    P1 & P2 & P3 & P4 & P5 --> APP["app/app.py + app/analytics.py + app/charts.py<br/>(.streamlit/config.toml)"]
+
+    APP --> V1["1. Executive Overview"]
+    APP --> V2["2. Retention Policy Simulator"]
+    APP --> V3["3. Customer Decision Explorer"]
+    APP --> V4["4. Model Reliability & Explainability"]
 ```
 
 ---
@@ -66,129 +63,130 @@ flowchart TD
 ```text
 antbox-customer-retention/
 ├── .streamlit/
-│   └── config.toml                 # Dual light/dark BI theme tokens
+│   └── config.toml                 # Minimal dual light/dark BI theme
 ├── app/
-│   ├── app.py                      # 8-page RETENSA Streamlit application
-│   ├── analytics.py                # Pure Python business logic, ML diagnostics & export builders
-│   └── charts.py                   # Reusable Apache ECharts 6.1 chart specifications
+│   ├── app.py                      # 4-page Streamlit dashboard
+│   ├── analytics.py                # Live policy engine, bootstrap CIs, heatmap & decisions
+│   └── charts.py                   # Apache ECharts 6.1 specs & SHAP beeswarm figure
 ├── data/
-│   └── online_retail_II.xlsx       # Raw dataset (ignored by Git — see setup below)
+│   └── online_retail_II.xlsx       # Raw dataset (gitignored; offline pipeline only)
 ├── outputs/
-│   ├── clean_transactions.csv      # Cleaned transactions (ignored by Git — regenerated by pipeline)
-│   ├── customer_data.csv           # Full-dataset customer summary & wholesale flags
-│   ├── data_quality_report.csv     # Row removal & revenue reconciliation summary
+│   ├── eval_customers.csv          # Precomputed evaluation cohort + spend PIs + LinearSHAP
+│   ├── calibration_bins.csv        # 30-bin calibration table (Raw / Platt / Isotonic)
+│   ├── drift_report.csv            # PSI & KS drift results
+│   ├── drift_distributions.csv     # Precomputed empirical distribution bins
+│   ├── segment_audit.csv           # 3 required segment audits (each sums to 4,338)
+│   ├── dashboard_summary.json      # Dataset metadata, metrics, validation & spend summary
+│   ├── model_metrics.csv           # Preserved pipeline metrics
+│   ├── predictions.csv             # Preserved June 2011 predictions
+│   ├── retention_results.csv       # Preserved Policy A/B/C baseline benchmark
+│   ├── calibration.png             # Preserved static calibration plot
 │   ├── backtest_1.csv              # March 2011 training snapshot
 │   ├── backtest_2.csv              # June 2011 out-of-time evaluation snapshot
 │   ├── backtest_data.csv           # Combined snapshots (8,614 rows)
-│   ├── model_metrics.csv           # Baseline vs. Logistic Regression metrics
-│   ├── predictions.csv             # Out-of-time June 2011 predictions (4,338 customers)
-│   ├── calibration.png             # Static reliability diagram saved by training script
-│   ├── retention_results.csv       # Policy profit comparison (Heuristic / Churn Only / EV)
-│   ├── targets_expected_value.csv  # 746 customers selected by EV policy
-│   ├── targets_heuristic.csv       # 867 customers selected by Heuristic policy
-│   └── targets_churn_only.csv      # 867 customers selected by Churn Only policy
+│   ├── customer_data.csv           # Full-dataset customer summary
+│   ├── data_quality_report.csv     # Data cleaning metrics
+│   ├── targets_*.csv               # Preserved policy target lists
+│   └── clean_transactions.csv      # Cleaned transactions (gitignored; offline pipeline only)
 ├── src/
-│   ├── data_cleaning.py            # Cleans raw Excel and flags wholesale candidates
-│   ├── backtesting.py              # Builds leak-free 365d/90d rolling snapshots
-│   ├── model_training.py           # Trains Logistic Regression & evaluates vs. baseline
-│   └── retention_strategy.py       # Simulates baseline retention targeting policies
+│   ├── data_cleaning.py            # Preserved cleaning pipeline
+│   ├── backtesting.py              # Preserved rolling cutoff builder
+│   ├── model_training.py           # Preserved Logistic Regression trainer
+│   ├── retention_strategy.py       # Preserved policy simulator
+│   └── precompute_dashboard.py     # Generates lightweight v2.0 dashboard artifacts
 ├── tests/
-│   └── test_no_leakage.py          # Verifies strict time-window separation
+│   └── test_no_leakage.py          # Chronological leakage verification
+├── requirements.txt                # Minimal Streamlit Community Cloud dependencies
 ├── .gitignore
 └── README.md
 ```
 
 ---
 
-## Verified results (actual pipeline outputs)
+## Verified results (actual project data)
 
-### Dataset summary (Online Retail II, 2009-12-01 to 2011-12-09)
-- **Original rows:** `1,067,371`
-- **Final clean rows:** `779,425` (`287,946` removed: `243,007` missing customer IDs, `18,744` cancelled invoices, `71` invalid qty/price, `26,124` exact duplicates)
+### Dataset summary (Online Retail II)
+- **Total cleaned transactions:** `779,425` (from `1,067,371` raw rows)
 - **Unique customers:** `5,878` (`59` wholesale candidates flagged at 99th percentile quantity)
-- **Countries:** `41`
-- **Clean revenue:** `17,374,804.27` *(raw dataset contains no currency symbol; UI retains `$` from the original pipeline)*
+- **Total revenue:** `£17,374,804.27`
+- **Duplicate transactions removed:** `26,124`
+- **Data coverage:** `2009-12-01` to `2011-12-09` (December 2009 – December 2011, 41 countries)
 
-### Churn definition
-A customer active during the preceding **365-day observation window** is labeled **churned (`1`)** if they have **no valid positive, uncancelled purchase** in the following **90 days**.
+### Churn definition & chronological split
+- **Observation window:** `365` days prior to cutoff.
+- **Prediction window:** `90` days after cutoff.
+- **Churn (`1`):** No qualifying uncancelled positive purchase during the 90-day prediction window.
+- **March 2011 (Train):** `4,276` customers (`63.21%` churn) · **June 2011 (Out-of-time test):** `4,338` customers (`63.42%` churn); `3,928` customers appear in both snapshots.
 
-### Historical backtesting
-| Snapshot | Role | Observation Window | Label Window (90d) | Customers | Churn Rate |
-|---|---|---|---|---:|---:|
-| March 2011 | Training snapshot | `2010-03-01` → `2011-03-01` | `2011-03-01` → `2011-05-30` | 4,276 | 63.21% |
-| June 2011 | Out-of-time evaluation | `2010-06-01` → `2011-06-01` | `2011-06-01` → `2011-08-30` | 4,338 | 63.42% |
-
-*Note: `3,928` customers appear in both rolling cutoffs (`8,614` total snapshot rows, not unique individuals).*
-
-### Model evaluation (June 2011 out-of-time cohort)
-| Model | ROC-AUC | PR-AUC | Brier Score | Accuracy @0.50 | Precision @0.50 | Recall @0.50 | F1 @0.50 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| Recency Baseline | 0.7421 | 0.8057 | 0.2291 | — | — | — | — |
-| **Logistic Regression** | **0.7945** | **0.8475** | **0.1705** | 0.7448 | 0.7590 | 0.8757 | 0.8132 |
-
-*Logistic Regression uses `StandardScaler` + `LogisticRegression(C=1.0)` on `log1p`-transformed `[recency, frequency, monetary, total_qty, avg_order]`.*
-
-### Retention policy benchmark
-Assumptions: `25%` save rate, `30%` gross margin, `$15` offer cost, `20%` budget cap (`867` customers):
-
-| Policy | Customers Targeted | Expected Net Profit | Simulated Net Profit | Avg Predicted Churn |
+### Model performance & validation
+| Evaluation | ROC-AUC | PR-AUC | Brier Score | ECE (30-bin) |
 |---|---:|---:|---:|---:|
-| Heuristic (`last90_spend`) | 867 | $8,341.85 | $5,129.99 | 32.49% |
-| Churn Only (`ml_probability`) | 867 | -$12,818.01 | -$12,808.89 | 88.50% |
-| **Expected Value (`EV > 0`)** | **746** | **$10,993.85** | **$8,777.50** | **50.85%** |
+| In-time 5-fold CV (March 2011) | 0.7827 | 0.8293 | 0.1732 | 0.0255 |
+| **Out-of-time test (June 2011) — Raw LR** | **0.7945** | **0.8475** | **0.1705** | **0.0315** |
+| Platt Calibrated *(fit on Train OOF)* | 0.7945 | 0.8475 | 0.1705 | 0.0315 |
+| Isotonic Calibrated *(fit on Train OOF)* | 0.7934 | 0.8398 | 0.1713 | 0.0290 |
+| Recency Baseline (June 2011) | 0.7421 | 0.8057 | 0.2291 | 0.1824 |
+
+*Exact LinearSHAP additivity verified against `outputs/predictions.csv`: `max_prob_diff = 0.00e+00`, `max SHAP additivity error = 2.22e-16`.*
+
+### Retention policy benchmark (defaults: £13,005 budget, £15 offer, 30% margin, 25% save rate)
+| Policy | Targeted | Spend | Expected Saves | Expected Net Profit | Simulated Net Profit (retro.) |
+|---|---:|---:|---:|---:|---:|
+| **Policy A** — Heuristic (`last90_spend`) | 867 | £13,005.00 | 70.4 | £8,341.85 | £5,129.99 |
+| **Policy B** — Churn Only (`ml_probability`) | 867 | £13,005.00 | 191.8 | -£12,818.01 | -£12,808.89 |
+| **Policy C** — Expected Value (`EV > 0`) | **746** | **£11,190.00** | 94.8 | **£10,993.85** *(95% CI: £9,712 – £12,592)* | **£8,777.50** *(95% CI: £5,473 – £12,930)* |
+
+### Retained-customer next-90-day spend model
+- **Model:** `Ridge(alpha=5.0)` on `log1p`-transformed pre-cutoff RFM + `last90_spend` + wholesale indicator (`train n = 1,573`, `test n = 1,587`, `churn == 0`).
+- **Out-of-time metrics:** `Log-R² = 0.5251`, `MAE = £562.09`, `RMSE = £2,369.31`.
+- **90% prediction intervals (segment-specific 5th–95th pct OOF residuals):** `88.6%` overall coverage (`Retail 88.5%`, `Wholesale 91.4%`; Wholesale Q1 OOF coverage `88.2%`, Q1 2011 wholesale revenue `£489,106.85`).
+
+### Segment audit summary (June 2011, each pair sums to 4,338)
+- **Wholesale vs. Retail:** Retail (`n=4,294`, churn `63.9%`, AUC `0.7916`) · Wholesale (`n=44`, churn `20.5%`, AUC `0.9079` — small sample, interpret cautiously)
+- **Single-purchase vs. Repeat:** Repeat (`n=2,790`, churn `51.7%`, AUC `0.7670`) · Single-purchase (`n=1,548`, churn `84.5%`, AUC `0.6447`)
+- **UK vs. International:** UK (`n=3,969`, churn `63.9%`, AUC `0.7936`) · International (`n=369`, churn `57.7%`, AUC `0.8014`)
 
 ---
 
-## Key dashboard modules
+## Running locally
 
-1. **Executive Overview** — KPIs, risk distribution, revenue exposure, observed churn split, monthly trend, high-value at-risk table, and dynamic executive insights.
-2. **Customer Intelligence** — Multi-filter search, value vs. churn scatter plot, customer profile drawer with recent pre-cutoff transactions, and plain-English risk explanation vs. cohort medians.
-3. **Revenue Intelligence** — Documented 365-day historical revenue exposure and interactive scenario ROI calculator (`ROI = ((Estimated Benefit − Campaign Cost) / Campaign Cost) × 100`, safe at `$0` cost).
-4. **Retention Strategies** — Transparent 3-factor priority score (`PctRank` weighted average of churn probability, monetary value, frequency), editable playbook matrix, selectable campaign planner, and baseline policy benchmark.
-5. **Model Intelligence** — Live threshold slider, ROC/PR/Calibration curves, confusion matrix heatmap, standardized coefficients, and plain-English metric guide.
-6. **Historical Backtesting** — March vs. June 2011 comparison, risk-tier validation table/chart, rolling-window design, and overlap disclosure.
-7. **Reports & Exports Center** — Preview and download all 6 UTF-8 CSV reports plus a 7-sheet Excel workbook (`.xlsx`).
-8. **Data Quality & Methodology** — Cleaning funnel, plain-English step descriptions, wholesale candidates, 7-step methodology, and transparency matrix.
+### Quick launch (uses precomputed `outputs/`)
+```powershell
+git clone https://github.com/<your-username>/<your-repo>.git
+cd antbox-customer-retention
+python -m venv venv
+venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+streamlit run app/app.py
+```
 
----
-
-## How to run locally
-
-1. **Clone the repository and activate your virtual environment:**
-   ```powershell
-   git clone https://github.com/<your-username>/<your-repo>.git
-   cd antbox-customer-retention
-   python -m venv venv
-   venv\Scripts\Activate.ps1
-   ```
-2. **Install dependencies** (if starting from a fresh environment):
-   ```powershell
-   pip install streamlit pandas numpy scikit-learn matplotlib openpyxl
-   ```
-3. **Provide the dataset** *(ignored by Git due to file size)*:
-   - Place the **Online Retail II** Excel file at `data/online_retail_II.xlsx`.
-   - Run the pipeline once to regenerate `outputs/clean_transactions.csv` (and optionally all other outputs):
-     ```powershell
-     python src/data_cleaning.py
-     python src/backtesting.py
-     python src/model_training.py
-     python src/retention_strategy.py
-     ```
-4. **Run the leakage check:**
-   ```powershell
-   python tests/test_no_leakage.py
-   ```
-5. **Launch the Streamlit dashboard:**
-   ```powershell
-   streamlit run app/app.py
-   ```
+### Re-running the full offline pipeline (optional)
+Place `online_retail_II.xlsx` inside `data/` and run:
+```powershell
+python src/data_cleaning.py
+python src/backtesting.py
+python src/model_training.py
+python src/retention_strategy.py
+python src/precompute_dashboard.py
+python tests/test_no_leakage.py
+```
 
 ---
 
-## Transparency & limitations
+## Deploying to Streamlit Community Cloud
 
-- **Historical analysis, not live scoring:** Built on 2009–2011 historical retail data evaluated at the `2011-06-01` cutoff.
-- **Exposure ≠ guaranteed loss:** *Revenue at Risk* is historical 365-day spend of High/Medium-risk customers, not guaranteed future lost revenue.
-- **Scenario estimates ≠ measured lift:** ROI calculator outputs and policy profit comparisons depend on editable assumptions; real retention uplift requires controlled post-campaign testing (e.g., A/B holdout).
-- **Association ≠ causation:** Standardized Logistic Regression coefficients show statistical relationships within the March 2011 snapshot, not causal levers.
-- **Cancellation nuance:** `src/backtesting.py` removes paired original invoices for `C*` cancellations inside each window; `src/data_cleaning.py` drops `C*` rows directly and parses dates with `dayfirst=True`.
+1. Push the repository to GitHub (`.gitignore` already excludes `venv/`, `data/online_retail_II.xlsx`, and `outputs/clean_transactions.csv`).
+2. Go to [share.streamlit.io](https://share.streamlit.io) → **New app**.
+3. Select your GitHub repository, branch `main`, and main file path: **`app/app.py`**.
+4. Click **Deploy**. The app installs only `requirements.txt` and loads from the committed precomputed files in `outputs/`.
+
+---
+
+## Key limitations & disclosures
+
+- **Exact LinearSHAP without `shap` package:** Closed-form interventional LinearSHAP matches `shap.LinearExplainer` to machine precision (`2.22e-16`) for standardized Logistic Regression while avoiding heavy `numba`/`llvmlite` build dependencies on Streamlit Cloud.
+- **Expected vs. realized separation:** Expected profit and save rate use predicted probabilities at decision time; simulated profit/save rate use actual future churn labels strictly for retrospective evaluation.
+- **Statistical drift ≠ model failure:** Holiday seasonality produces moderate drift in `Q4 2010 vs Q1–Q3 2010` (`frequency PSI = 0.1521`, `total_qty PSI = 0.1089`) and recency shifts between March and June 2011 (`PSI = 0.3753`), while out-of-time ROC-AUC (`0.7945`) remained above in-time CV (`0.7827`).
+- **Wholesale sample size:** Only `44` wholesale accounts (`9` churned) appear in the June 2011 evaluation window, so wholesale metrics and intervals carry higher sampling uncertainty.
+- **Cancellation matching difference:** `src/backtesting.py` removes original invoices paired with `C*` cancellations inside each window; `src/data_cleaning.py` drops `C*` rows directly and parses dates with `dayfirst=True`.
+- **Currency formatting:** Raw Online Retail II prices carry no currency symbol; this v2.0 dashboard displays amounts in GBP (`£`) consistent with the UK retail source.

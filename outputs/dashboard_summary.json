@@ -1,0 +1,154 @@
+{
+  "dataset": {
+    "original_rows": 1067371,
+    "clean_rows": 779425,
+    "unique_customers": 5878,
+    "clean_revenue_gbp": 17374804.268,
+    "duplicates_removed": 26124,
+    "cancelled_removed": 18744,
+    "missing_id_removed": 243007,
+    "invalid_removed": 71,
+    "wholesale_flagged_full": 59,
+    "date_min": "2009-12-01",
+    "date_max": "2011-12-09",
+    "countries": 41
+  },
+  "windows": {
+    "train_cutoff": "2011-03-01",
+    "train_window_end": "2011-05-30",
+    "train_customers": 4276,
+    "train_churn_rate": 0.632132834424696,
+    "eval_cutoff": "2011-06-01",
+    "eval_window_end": "2011-08-30",
+    "eval_customers": 4338,
+    "eval_churn_rate": 0.6341632088520055,
+    "overlap_customers": 3928,
+    "lookback_days": 365,
+    "prediction_days": 90
+  },
+  "defaults": {
+    "offer_cost_gbp": 15.0,
+    "save_rate": 0.25,
+    "margin": 0.3,
+    "budget_pct": 0.2,
+    "budget_gbp": 13005.0,
+    "budget_customers": 867
+  },
+  "model_metrics_saved": [
+    {
+      "Model": "Recency Baseline",
+      "ROC-AUC": 0.7420921807204439,
+      "PR-AUC": 0.8056831069335602,
+      "Brier Score": 0.22909541576308137
+    },
+    {
+      "Model": "Logistic Regression",
+      "ROC-AUC": 0.7944969086111093,
+      "PR-AUC": 0.8475033435086425,
+      "Brier Score": 0.170482433867619
+    }
+  ],
+  "validation": {
+    "in_time_cv": {
+      "name": "In-time 5-fold CV (March 2011)",
+      "roc_auc": 0.7826946537470199,
+      "pr_auc": 0.8292674719846729,
+      "brier": 0.17320876410603256,
+      "ece_30": 0.025502002445082207
+    },
+    "out_of_time": {
+      "name": "Out-of-time test (June 2011)",
+      "roc_auc": 0.7944969086111093,
+      "pr_auc": 0.8475033435086425,
+      "brier": 0.170482433867619,
+      "ece_30": 0.031510925263649334
+    },
+    "baseline_oot": {
+      "name": "Recency Baseline (June 2011)",
+      "roc_auc": 0.7420921807204439,
+      "pr_auc": 0.8056831069335602,
+      "brier": 0.22909541576308137,
+      "ece_30": 0.18244454689821227
+    },
+    "max_prob_diff_vs_predictions_csv": 0.0,
+    "shap_additivity_max_error": 2.220446049250313e-16,
+    "shap_base_value": 0.6179385041092187,
+    "lr_coefficients": {
+      "recency": 0.3699766544075735,
+      "frequency": -1.2879183108802552,
+      "monetary": 0.5952679775048809,
+      "total_qty": -0.1991838818451369,
+      "avg_order": -0.46597084721076043
+    }
+  },
+  "calibration": {
+    "n_bins": 30,
+    "raw": {
+      "ece_30": 0.031510925263649334,
+      "brier": 0.170482433867619,
+      "roc_auc": 0.7944969086111093,
+      "pr_auc": 0.8475033435086425
+    },
+    "platt": {
+      "ece_30": 0.0315431482678285,
+      "brier": 0.1704838820935617,
+      "roc_auc": 0.7944969086111093,
+      "pr_auc": 0.8475033435086425
+    },
+    "isotonic": {
+      "ece_30": 0.029041163266201576,
+      "brier": 0.17129910764448028,
+      "roc_auc": 0.7933507366399615,
+      "pr_auc": 0.839776662181612
+    }
+  },
+  "spend_model": {
+    "model_name": "Ridge Regression (alpha=5.0) on log1p-transformed pre-cutoff RFM + last90_spend + wholesale indicator",
+    "target": "next-90-day revenue (\u00a3) for retained customers (churn == 0)",
+    "train_n": 1573,
+    "test_n": 1587,
+    "mae_gbp": 562.0916690749563,
+    "rmse_gbp": 2369.3130278367657,
+    "log_r2": 0.5250745344805813,
+    "overall_pi90_coverage": 0.8859483301827347,
+    "retail_pi90_coverage": 0.8853092783505154,
+    "retail_pi_log_low": -1.087171628749889,
+    "retail_pi_log_high": 1.138209494136351,
+    "wholesale": {
+      "n_wholesale_eval": 44,
+      "n_wholesale_retained_eval": 35,
+      "n_wholesale_train_retained": 34,
+      "wholesale_actual_mean_next90": 15905.923142857144,
+      "wholesale_pred_mean_next90": 8244.096097990821,
+      "wholesale_pi90_coverage_oot": 0.9142857142857143,
+      "wholesale_q1_oof_coverage": 0.8823529411764706,
+      "wholesale_pi_log_low": -1.2291939179127103,
+      "wholesale_pi_log_high": 1.0927027946659633,
+      "wholesale_q1_2011_total_rev": 489106.85000000003,
+      "wholesale_q1_2011_median_rev": 5595.7
+    }
+  },
+  "baseline_policy_results": [
+    {
+      "Policy": "Heuristic",
+      "Customers Targeted": 867,
+      "Expected Net Profit": 8341.852009844955,
+      "Simulated Net Profit": 5129.987324999999,
+      "Average Predicted Churn": 0.3249484305467894
+    },
+    {
+      "Policy": "Churn Only",
+      "Customers Targeted": 867,
+      "Expected Net Profit": -12818.01271709337,
+      "Simulated Net Profit": -12808.88925,
+      "Average Predicted Churn": 0.8850492276221416
+    },
+    {
+      "Policy": "Expected Value",
+      "Customers Targeted": 746,
+      "Expected Net Profit": 10993.850864853406,
+      "Simulated Net Profit": 8777.501325,
+      "Average Predicted Churn": 0.5084587737975225
+    }
+  ]
+}

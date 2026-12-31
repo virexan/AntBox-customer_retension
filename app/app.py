@@ -1,11 +1,19 @@
-"""RETENSA — Customer Retention Intelligence & Revenue Recovery Platform."""
+"""AntBox Customer Retention Intelligence Dashboard (v2.0 — Deployment-ready).
+
+Strictly scoped to the 4 navigation sections defined in the v2.0 PRD:
+1. Executive Overview
+2. Retention Policy Simulator
+3. Customer Decision Explorer
+4. Model Reliability & Explainability
+"""
 
 from __future__ import annotations
 
-from datetime import date
 from pathlib import Path
 import sys
 
+import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -14,1633 +22,660 @@ if str(APP_DIR) not in sys.path:
     sys.path.insert(0, str(APP_DIR))
 
 from analytics import (  # noqa: E402
-    DEFAULT_ACTION_MAP,
-    DEFAULT_BUDGET_PCT,
-    DEFAULT_COST,
-    DEFAULT_COST_MAP,
-    DEFAULT_HIGH_RISK_THRESHOLD,
-    DEFAULT_HIGH_VALUE_QUANTILE,
-    DEFAULT_MARGIN,
-    DEFAULT_MEDIUM_RISK_THRESHOLD,
-    DEFAULT_SAVE_RATE,
-    EVAL_CUTOFF,
-    OUTPUT_DIR,
-    RISK_ORDER,
-    build_customer_frame,
-    build_excel_workbook,
-    build_reports,
-    compute_backtest_summary,
-    compute_model_diagnostics,
-    compute_monthly_activity,
-    compute_policy_comparison,
-    compute_revenue_metrics,
-    compute_risk_summary,
-    compute_scenario_roi,
-    dataframe_to_csv_bytes,
-    enrich_customers,
-    explain_customer_risk,
-    generate_executive_insights,
-    load_raw_outputs,
+    OUT_DIR,
+    POLICY_LABELS,
+    compute_bootstrap_ci,
+    compute_breakeven_heatmap,
+    evaluate_customer_decision,
+    evaluate_policies,
+    load_dashboard_bundle,
 )
 from charts import (  # noqa: E402
-    backtest_comparison_option,
-    confusion_matrix_option,
-    curve_comparison_option,
-    data_quality_funnel_option,
-    feature_coefficients_option,
-    model_metrics_grouped_option,
-    monthly_activity_option,
-    policy_comparison_option,
-    retention_vs_churn_donut,
-    revenue_exposure_bar_option,
-    risk_actual_churn_option,
-    risk_donut_option,
-    scenario_breakdown_option,
-    segment_bubble_option,
-    value_vs_churn_scatter_option,
+    breakeven_heatmap_option,
+    build_shap_beeswarm_figure,
+    calibration_30bin_option,
+    customer_shap_waterfall_option,
+    drift_distribution_option,
+    global_shap_importance_option,
+    policy_profit_option,
+    policy_saves_option,
+    policy_spend_vs_budget_option,
+    spend_actual_vs_pred_option,
 )
 
 st.set_page_config(
-    page_icon=":material/monitoring:",
+    page_icon=":material/analytics:",
     layout="wide",
 )
 
-# ---------------------------------------------------------------------------
-# Cached loaders (no retraining on normal UI interactions)
-# ---------------------------------------------------------------------------
+
+@st.cache_data(show_spinner="Loading precomputed retention outputs...")
+def get_bundle() -> dict:
+    return load_dashboard_bundle(OUT_DIR)
 
 
-@st.cache_data(show_spinner="Loading retention pipeline outputs...")
-def get_raw_data() -> dict[str, pd.DataFrame]:
-    return load_raw_outputs(OUTPUT_DIR)
+def _init_state(defaults: dict) -> None:
+    st.session_state.setdefault("sim_budget_gbp", float(defaults["budget_gbp"]))
+    st.session_state.setdefault("sim_offer_cost_gbp", float(defaults["offer_cost_gbp"]))
+    st.session_state.setdefault("sim_margin_pct", float(defaults["margin"] * 100.0))
+    st.session_state.setdefault("sim_save_rate_pct", float(defaults["save_rate"] * 100.0))
+    st.session_state.setdefault("sim_value_basis", "Last 90d spend")
 
 
-@st.cache_data(show_spinner=False)
-def get_base_customers() -> pd.DataFrame:
-    return build_customer_frame(get_raw_data())
-
-
-@st.cache_data(show_spinner=False)
-def get_monthly_activity() -> pd.DataFrame:
-    return compute_monthly_activity(get_raw_data()["transactions"])
-
-
-@st.cache_data(show_spinner=False)
-def get_diagnostics(cls_threshold: float) -> dict:
-    return compute_model_diagnostics(get_raw_data(), cls_threshold=cls_threshold)
-
-
-@st.cache_data(show_spinner=False)
-def get_backtest_summary() -> pd.DataFrame:
-    return compute_backtest_summary(get_raw_data())
-
-
-def _risk_badge(category: str) -> str:
-    if category == "High Risk":
-        return ":red-badge[High Risk]"
-    if category == "Medium Risk":
-        return ":orange-badge[Medium Risk]"
-    return ":green-badge[Low Risk]"
-
-
-def _get_enriched() -> pd.DataFrame:
-    action_map = st.session_state.get("strategy_action_map", DEFAULT_ACTION_MAP)
-    cost_map = st.session_state.get("strategy_cost_map", DEFAULT_COST_MAP)
-    weights = (
-        float(st.session_state.get("w_prob", 45)),
-        float(st.session_state.get("w_val", 40)),
-        float(st.session_state.get("w_freq", 15)),
-    )
-    return enrich_customers(
-        get_base_customers(),
-        high_threshold=st.session_state.high_risk_threshold,
-        medium_threshold=st.session_state.medium_risk_threshold,
-        value_quantile=st.session_state.value_quantile,
-        action_map=action_map,
-        cost_map=cost_map,
-        weights=weights,
-    )
-
-
-def _init_defaults() -> None:
-    st.session_state.setdefault("high_risk_threshold", DEFAULT_HIGH_RISK_THRESHOLD)
-    st.session_state.setdefault("medium_risk_threshold", DEFAULT_MEDIUM_RISK_THRESHOLD)
-    st.session_state.setdefault("value_quantile", DEFAULT_HIGH_VALUE_QUANTILE)
-    st.session_state.setdefault("scenario_response_rate", 0.35)
-    st.session_state.setdefault("scenario_success_rate", DEFAULT_SAVE_RATE)
-    st.session_state.setdefault("scenario_cost_per_customer", DEFAULT_COST)
-    st.session_state.setdefault("scenario_gross_margin", DEFAULT_MARGIN)
-    st.session_state.setdefault("w_prob", 45)
-    st.session_state.setdefault("w_val", 40)
-    st.session_state.setdefault("w_freq", 15)
-    st.session_state.setdefault("cls_threshold", 0.50)
-
-
-def _render_sidebar_controls() -> None:
+def _render_sidebar_assumptions(defaults: dict) -> None:
     with st.sidebar:
-        st.markdown("### :material/monitoring: **RETENSA**")
-        st.caption("Customer Retention Intelligence")
-        st.badge("Historical snapshot · 2011-06-01", icon=":material/history:", color="blue")
-
-        st.markdown("#### Segmentation thresholds")
-        high_t = st.slider(
-            "High risk threshold",
-            min_value=0.50,
-            max_value=0.95,
-            step=0.05,
-            key="high_risk_threshold",
-            help="Configurable operational cutoff for High Risk classification (not statistically validated).",
-        )
-        med_max = max(0.10, round(high_t - 0.05, 2))
-        if st.session_state.medium_risk_threshold > med_max:
-            st.session_state.medium_risk_threshold = med_max
-        st.slider(
-            "Medium risk threshold",
-            min_value=0.10,
-            max_value=med_max,
-            step=0.05,
-            key="medium_risk_threshold",
-            help="Customers between this value and the High Risk cutoff are labeled Medium Risk.",
-        )
-        st.slider(
-            "High-value quantile",
-            min_value=0.50,
-            max_value=0.95,
-            step=0.05,
-            key="value_quantile",
-            help="Customers at or above this percentile of 365-day monetary value are flagged High Value.",
-        )
-        st.caption(
-            "Thresholds are configurable business rules, not statistically optimal cutoffs. "
-            "Currency retains `$` formatting from the existing pipeline."
-        )
-
-
-def _customer_column_config() -> dict:
-    return {
-        "customer_id": st.column_config.NumberColumn("Customer ID", format="%d", pinned=True),
-        "ml_probability": st.column_config.ProgressColumn(
-            "Churn prob.",
+        st.markdown("### **AntBox Retention**")
+        st.caption("Customer Churn & Policy Optimization")
+        st.markdown("#### Campaign assumptions")
+        st.number_input(
+            "Campaign budget (£)",
             min_value=0.0,
-            max_value=1.0,
-            format="%.1f%%",
-            help="Predicted 90-day churn probability (Logistic Regression).",
-        ),
-        "risk_category": st.column_config.TextColumn("Risk category"),
-        "recency": st.column_config.NumberColumn("Recency (d)", format="%d"),
-        "frequency": st.column_config.NumberColumn("Orders (365d)", format="%d"),
-        "monetary": st.column_config.NumberColumn("Monetary (365d)", format="$%,.2f"),
-        "avg_order": st.column_config.NumberColumn("Avg order", format="$%,.2f"),
-        "last90_spend": st.column_config.NumberColumn("Last 90d spend", format="$%,.2f"),
-        "historical_revenue": st.column_config.NumberColumn("Pre-cutoff rev.", format="$%,.2f"),
-        "customer_segment": st.column_config.TextColumn("Segment"),
-        "recommended_action": st.column_config.TextColumn("Recommended action"),
-        "priority_score": st.column_config.NumberColumn("Priority (0–100)", format="%.1f"),
-        "expected_value": st.column_config.NumberColumn("Baseline EV", format="$%,.2f"),
+            max_value=200000.0,
+            step=250.0,
+            key="sim_budget_gbp",
+            help=(
+                f"Default £{defaults['budget_gbp']:,.0f} = {defaults['budget_customers']} customers "
+                f"(20% of June 2011 cohort) × £{defaults['offer_cost_gbp']:.0f} offer cost."
+            ),
+        )
+        st.number_input(
+            "Offer cost per customer (£)",
+            min_value=0.0,
+            max_value=500.0,
+            step=1.0,
+            key="sim_offer_cost_gbp",
+        )
+        st.slider(
+            "Profit margin (%)",
+            min_value=5.0,
+            max_value=100.0,
+            step=1.0,
+            key="sim_margin_pct",
+        )
+        st.slider(
+            "Retention save rate (%)",
+            min_value=1.0,
+            max_value=100.0,
+            step=1.0,
+            key="sim_save_rate_pct",
+        )
+        st.selectbox(
+            "Customer value basis",
+            options=["Last 90d spend", "Predicted next-90d spend"],
+            key="sim_value_basis",
+            help=(
+                "Last 90d spend reproduces outputs/retention_results.csv exactly at defaults. "
+                "Predicted next-90d spend uses the out-of-time Ridge spend model."
+            ),
+        )
+        st.caption("Assumptions drive live calculations on Policy Simulator and Customer Explorer.")
+
+
+def _current_assumptions() -> dict:
+    return {
+        "budget_gbp": float(st.session_state.sim_budget_gbp),
+        "offer_cost_gbp": float(st.session_state.sim_offer_cost_gbp),
+        "margin": float(st.session_state.sim_margin_pct) / 100.0,
+        "save_rate": float(st.session_state.sim_save_rate_pct) / 100.0,
+        "value_basis": str(st.session_state.sim_value_basis),
     }
 
 
-def _display_prob_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """Scale ml_probability is kept 0-1; ProgressColumn expects 0-1 with format='%.2f' or percent."""
-    out = df.copy()
-    out["ml_probability"] = out["ml_probability"] * 100.0
-    return out
-
-
 # ---------------------------------------------------------------------------
-# Phase 1 Core Pages
+# PAGE 1: Executive Overview
 # ---------------------------------------------------------------------------
 
 
 def page_executive_overview() -> None:
-    df = _get_enriched()
-    rev = compute_revenue_metrics(df)
-    risk_sum = compute_risk_summary(df)
-    insights = generate_executive_insights(df, rev)
-    monthly = get_monthly_activity()
-    metrics = get_raw_data()["metrics"]
+    bundle = get_bundle()
+    s = bundle["summary"]
+    ds = s["dataset"]
+    win = s["windows"]
+    saved_metrics = pd.DataFrame(s["model_metrics_saved"])
 
-    st.title("Understand churn. Protect revenue. Retain customers.", anchor=False)
-    st.caption(
-        f"Online Retail II historical evaluation · Cutoff {EVAL_CUTOFF.date()} · "
-        f"90-day churn window · Model ROC-AUC {metrics['ROC-AUC'].max():.4f} · "
-        f"PR-AUC {metrics['PR-AUC'].max():.4f}"
+    st.title("Executive overview", anchor=False)
+    st.caption("AntBox Customer Churn Prediction & Retention Optimization · Online Retail II")
+
+    st.subheader("Dataset summary")
+    st.table(
+        {
+            "Total cleaned transactions": f"{ds['clean_rows']:,}",
+            "Unique customers": f"{ds['unique_customers']:,}",
+            "Total revenue": f"£{ds['clean_revenue_gbp']:,.2f}",
+            "Duplicate transactions removed": f"{ds['duplicates_removed']:,}",
+            "Data coverage": f"{ds['date_min']} to {ds['date_max']} (Dec 2009 – Dec 2011)",
+        },
+        border="horizontal",
+        width="content",
+        alt="Cleaned Online Retail II dataset summary statistics.",
     )
 
-    # Six PRD KPI cards in a balanced 3x2 grid
-    with st.grid(3, gap="medium"):
-        st.metric(
-            "Total customers",
-            f"{rev['total_customers']:,}",
-            border=True,
-            height="stretch",
-            help="Unique customers active in the 365 days prior to 2011-06-01.",
-        )
-        st.metric(
-            "High-risk customers",
-            f"{rev['high_risk_customers']:,}",
-            f"{rev['high_risk_customers'] / rev['total_customers']:.1%} of base" if rev["total_customers"] else "0%",
-            delta_color="off",
-            border=True,
-            height="stretch",
-            help=f"Customers with predicted churn probability ≥ {st.session_state.high_risk_threshold:.0%}.",
-        )
-        st.metric(
-            "Medium-risk customers",
-            f"{rev['medium_risk_customers']:,}",
-            f"{rev['medium_risk_customers'] / rev['total_customers']:.1%} of base" if rev["total_customers"] else "0%",
-            delta_color="off",
-            border=True,
-            height="stretch",
-            help=(
-                f"Customers with predicted churn probability between "
-                f"{st.session_state.medium_risk_threshold:.0%} and {st.session_state.high_risk_threshold:.0%}."
-            ),
-        )
-        st.metric(
-            "Revenue at risk (365d hist.)",
-            f"${rev['revenue_at_risk_365d']:,.0f}",
-            f"{rev['revenue_at_risk_share']:.1%} of cohort spend",
-            delta_color="off",
-            border=True,
-            height="stretch",
-            help=(
-                "Historical 365-day spend of High- and Medium-risk customers. "
-                "Measures exposure, not guaranteed lost future revenue."
-            ),
-        )
-        st.metric(
-            "Predicted churn rate",
-            f"{rev['predicted_churn_rate']:.1%}",
-            f"Actual: {rev['actual_churn_rate']:.1%}",
-            delta_color="off",
-            border=True,
-            height="stretch",
-            help="Mean predicted 90-day churn probability compared with observed June–Aug 2011 churn.",
-        )
-        st.metric(
-            "Retention opportunities",
-            f"{rev['positive_ev_opportunities']:,}",
-            f"{rev['high_value_at_risk_customers']:,} high-value at risk",
-            delta_color="off",
-            border=True,
-            height="stretch",
-            help="Customers with positive baseline expected value (25% save rate, 30% margin, $15 cost).",
-        )
+    st.subheader("Verified model performance")
+    st.caption(
+        f"Evaluated out-of-time on the June 2011 cohort ({win['eval_customers']:,} customers, "
+        f"{win['eval_churn_rate']:.2%} observed churn rate)."
+    )
+    st.dataframe(
+        saved_metrics,
+        hide_index=True,
+        width="content",
+        column_config={
+            "ROC-AUC": st.column_config.NumberColumn(format="%.4f"),
+            "PR-AUC": st.column_config.NumberColumn(format="%.4f"),
+            "Brier Score": st.column_config.NumberColumn(format="%.4f"),
+        },
+        alt="Saved Logistic Regression and Recency Baseline performance metrics on June 2011 cohort.",
+    )
 
-    st.space("small")
-
-    # Charts Row 1: Risk distribution + Revenue exposure
     c1, c2 = st.columns(2)
-    with c1.card(
-        "Customer risk distribution",
-        icon=":material/donut_large:",
-        caption="Share of evaluated customers by risk tier",
-    ):
-        st.echarts_chart(
-            risk_donut_option(risk_sum),
-            height=300,
-            alt=(
-                f"Customer risk distribution: {rev['high_risk_customers']} High Risk, "
-                f"{rev['medium_risk_customers']} Medium Risk, {rev['low_risk_customers']} Low Risk."
-            ),
-        )
-
-    with c2.card(
-        "Historical revenue exposure by risk",
-        icon=":material/bar_chart:",
-        caption="365-day historical spend (not guaranteed lost revenue)",
-    ):
-        st.echarts_chart(
-            revenue_exposure_bar_option(risk_sum),
-            height=300,
-            alt=(
-                f"Historical 365-day spend by risk tier, with High Risk at "
-                f"${rev['high_risk_monetary']:,.0f} and Medium Risk at ${rev['medium_risk_monetary']:,.0f}."
-            ),
-        )
-
-    # Charts Row 2: Retention vs churn + Monthly activity trend
-    c3, c4 = st.columns([1, 2])
-    retained_n = int((df["churn"] == 0).sum())
-    churned_n = int((df["churn"] == 1).sum())
-    with c3.card(
-        "Observed retention vs churn",
-        icon=":material/pie_chart:",
-        caption="June 2011 90-day forward window",
-    ):
-        st.echarts_chart(
-            retention_vs_churn_donut(retained_n, churned_n),
-            height=300,
-            alt=f"Observed 90-day outcome: {churned_n} churned and {retained_n} retained customers.",
-        )
-
-    with c4.card(
-        "Customer activity trend over time",
-        icon=":material/show_chart:",
-        caption="Clean transactions across 2009-12 to 2011-12 (dashed line marks evaluation cutoff)",
-    ):
-        st.echarts_chart(
-            monthly_activity_option(monthly),
-            height=300,
-            alt="Monthly clean revenue and active customer count from December 2009 to December 2011.",
-        )
-
-    # High-value customers at risk + Automated Executive Insights
-    c5, c6 = st.columns([3, 2])
-    hv_risk = (
-        df[df["risk_category"].isin(["High Risk", "Medium Risk"]) & (df["value_tier"] == "High Value")]
-        .sort_values("monetary", ascending=False)
-        .head(15)
-    )
-    with c5.card(
-        "High-value customers at risk",
-        icon=":material/priority_high:",
-        caption="Top 15 by 365-day historical spend",
-    ):
-        if hv_risk.empty:
-            st.info("No high-value customers fall into the current risk thresholds.")
-        else:
-            disp = _display_prob_frame(
-                hv_risk[
-                    [
-                        "customer_id",
-                        "risk_category",
-                        "ml_probability",
-                        "monetary",
-                        "recency",
-                        "frequency",
-                        "recommended_action",
-                    ]
-                ]
-            )
-            cfg = _customer_column_config()
-            cfg["ml_probability"] = st.column_config.ProgressColumn(
-                "Churn prob.", min_value=0.0, max_value=100.0, format="%.1f%%"
-            )
-            st.dataframe(
-                disp,
-                column_config=cfg,
-                hide_index=True,
-                height=340,
-                alt="Top 15 high-value customers currently classified as High or Medium Risk.",
-            )
-
-    with c6.card(
-        "Automated executive insights",
-        icon=":material/lightbulb:",
-        caption="Generated dynamically from actual cohort calculations",
-    ):
-        for item in insights:
-            if item["tone"] == "warning":
-                st.warning(item["detail"], title=item["title"], icon=":material/warning:")
-            elif item["tone"] == "success":
-                st.success(item["detail"], title=item["title"], icon=":material/check_circle:")
-            else:
-                st.info(item["detail"], title=item["title"], icon=":material/info:")
-
-    with st.expander("How to read this dashboard (guide & formulas)", icon=":material/help:"):
+    with c1.card("Churn definition"):
         st.markdown(
-            "- **Churn:** A customer active in the prior 365 days is labeled churned if they place no valid, positive, uncancelled order in the following 90 days.\n"
-            "- **Churn probability:** The model's estimated likelihood (0%–100%) that a customer will churn during the 90-day window. High probability does *not* prove they will leave.\n"
-            f"- **Risk tiers (configurable in the sidebar):** High Risk (≥ `{st.session_state.high_risk_threshold:.0%}`), "
-            f"Medium Risk (`{st.session_state.medium_risk_threshold:.0%}`–`{st.session_state.high_risk_threshold:.0%}`), "
-            f"Low Risk (< `{st.session_state.medium_risk_threshold:.0%}`). These are operational business rules, not statistically validated optima.\n"
-            "- **Revenue at Risk formula:** `Revenue at Risk = Historical 365-day Monetary Value of High- + Medium-Risk Customers`. "
-            "It measures historical spend exposure, not guaranteed lost future revenue.\n"
-            "- **Dataset scope:** Historical Online Retail II transactions (Dec 2009 – Dec 2011), evaluated at the `2011-06-01` cutoff. Not a live production system."
+            f"- **Historical observation window:** {win['lookback_days']} days prior to cutoff.\n"
+            f"- **Prediction window:** {win['prediction_days']} days after cutoff.\n"
+            "- **Churn label (`1`):** No qualifying uncancelled positive purchase during the 90-day prediction window.\n"
+            f"- **Chronological split:** Train on `{win['train_cutoff']}` ({win['train_customers']:,} customers); "
+            f"test on `{win['eval_cutoff']}` ({win['eval_customers']:,} customers)."
+        )
+    with c2.card("Business objective"):
+        st.markdown(
+            "Predict which active customers are likely to stop purchasing over the next 90 days, "
+            "then combine calibrated churn probabilities with **customer value**, **profit margin**, "
+            "**save rate**, and **offer cost** to target only economically viable customers inside a fixed budget."
         )
 
+
+# ---------------------------------------------------------------------------
+# PAGE 2: Retention Policy Simulator
+# ---------------------------------------------------------------------------
+
+
+def page_policy_simulator() -> None:
+    bundle = get_bundle()
+    eval_df = bundle["eval_customers"]
+    assump = _current_assumptions()
+
+    policy_df, selected = evaluate_policies(eval_df, **assump)
+
+    st.title("Retention policy simulator", anchor=False)
     st.caption(
-        "Transparency note: This dashboard analyzes historical Online Retail II transactions (2009–2011) "
-        "evaluated at the 2011-06-01 cutoff. High churn probability does not prove a customer will leave, "
-        "and historical spend does not guarantee equivalent future loss."
+        f"Live simulation on {len(eval_df):,} June 2011 evaluation customers · "
+        f"Budget £{assump['budget_gbp']:,.0f} · Offer £{assump['offer_cost_gbp']:,.2f} · "
+        f"Margin {assump['margin']:.0%} · Save rate {assump['save_rate']:.0%} · "
+        f"Value basis: {assump['value_basis']}"
     )
 
+    if assump["value_basis"] == "Last 90d spend":
+        st.caption(
+            "Policy definitions preserved from `src/retention_strategy.py`: "
+            "**Policy A** = Heuristic (`last90_spend`), **Policy B** = Churn Only (`ml_probability`), "
+            "**Policy C** = Expected Value (`EV > 0`)."
+        )
 
-def page_customer_intelligence() -> None:
-    df = _get_enriched()
-    tx = get_raw_data()["transactions"]
-
-    st.title("Customer intelligence", icon=":material/group:", anchor=False)
+    st.subheader("Policy comparison")
+    disp_cols = [
+        "Policy",
+        "Customers targeted",
+        "Campaign spend (£)",
+        "Expected saves",
+        "Save rate",
+        "Expected retained revenue (£)",
+        "Expected net profit (£)",
+        "ROI (%)",
+        "Simulated net profit (£)",
+    ]
+    st.dataframe(
+        policy_df[disp_cols],
+        hide_index=True,
+        column_config={
+            "Customers targeted": st.column_config.NumberColumn(format="%d"),
+            "Campaign spend (£)": st.column_config.NumberColumn(format="£%,.2f"),
+            "Expected saves": st.column_config.NumberColumn(format="%.1f"),
+            "Save rate": st.column_config.NumberColumn(format="percent"),
+            "Expected retained revenue (£)": st.column_config.NumberColumn(format="£%,.2f"),
+            "Expected net profit (£)": st.column_config.NumberColumn(format="£%,.2f"),
+            "ROI (%)": st.column_config.NumberColumn(format="%.1f%%"),
+            "Simulated net profit (£)": st.column_config.NumberColumn(format="£%,.2f"),
+        },
+        alt="Comparison of Policy A, Policy B, and Policy C under current financial assumptions.",
+    )
     st.caption(
-        "Search, filter, and inspect individual customers strictly using pre-cutoff historical behavior "
-        f"(< {EVAL_CUTOFF.date()}) and model predictions."
+        "**Expected net profit** uses predicted churn probabilities (decision-time estimate). "
+        "**Simulated net profit** uses observed June–Aug 2011 churn labels strictly for retrospective evaluation."
     )
 
-    with st.container(border=True):
-        f1, f2, f3, f4 = st.columns([2, 2, 2, 2])
-        search_id = f1.text_input(
-            "Search customer ID",
-            placeholder="e.g. 12347",
-            key="ci_search_id",
+    c1, c2, c3 = st.columns(3)
+    with c1.card("Expected vs simulated profit (£)"):
+        st.echarts_chart(
+            policy_profit_option(policy_df),
+            height=265,
+            alt="Grouped bar chart comparing expected and simulated net profit across Policies A, B, and C.",
         )
-        risk_sel = f2.pills(
-            "Risk category",
-            RISK_ORDER,
-            default=RISK_ORDER,
-            selection_mode="multi",
-            key="ci_risk",
+    with c2.card("Campaign spend vs budget (£)"):
+        st.echarts_chart(
+            policy_spend_vs_budget_option(policy_df, assump["budget_gbp"]),
+            height=265,
+            alt="Bar chart showing campaign spend per policy against the configured budget limit.",
         )
-        prob_range = f3.slider(
-            "Churn probability range",
-            min_value=0.0,
-            max_value=1.0,
-            value=(0.0, 1.0),
-            step=0.05,
-            key="ci_prob_range",
-        )
-        seg_options = sorted(df["customer_segment"].unique().tolist())
-        seg_sel = f4.multiselect(
-            "Customer segment",
-            options=seg_options,
-            default=[],
-            placeholder="All segments",
-            key="ci_segments",
+    with c3.card("Expected saves comparison"):
+        st.echarts_chart(
+            policy_saves_option(policy_df),
+            height=265,
+            alt="Grouped bar chart comparing expected and retrospective simulated customer saves across policies.",
         )
 
-        g1, g2, g3 = st.columns(3)
-        max_mon = float(df["monetary"].max()) if len(df) else 1000.0
-        min_val = g1.number_input(
-            "Minimum 365-day monetary value ($)",
-            min_value=0.0,
-            max_value=max_mon,
-            value=0.0,
-            step=100.0,
-            key="ci_min_monetary",
-        )
-        max_freq = int(df["frequency"].max()) if len(df) else 1
-        freq_range = g2.slider(
-            "Purchase frequency (365d orders)",
-            min_value=1,
-            max_value=max(max_freq, 2),
-            value=(1, max(max_freq, 2)),
-            key="ci_freq_range",
-        )
-        max_rec = int(df["recency"].max()) if len(df) else 365
-        rec_range = g3.slider(
-            "Recency (days since last order)",
-            min_value=0,
-            max_value=max(max_rec, 1),
-            value=(0, max(max_rec, 1)),
-            key="ci_rec_range",
-        )
-
-    # Apply filters safely
-    filt = df.copy()
-    if risk_sel:
-        filt = filt[filt["risk_category"].isin(risk_sel)]
-    filt = filt[
-        (filt["ml_probability"] >= prob_range[0])
-        & (filt["ml_probability"] <= prob_range[1])
-        & (filt["monetary"] >= min_val)
-        & (filt["frequency"] >= freq_range[0])
-        & (filt["frequency"] <= freq_range[1])
-        & (filt["recency"] >= rec_range[0])
-        & (filt["recency"] <= rec_range[1])
-    ]
-    if seg_sel:
-        filt = filt[filt["customer_segment"].isin(seg_sel)]
-    if search_id.strip():
-        filt = filt[filt["customer_id"].astype(str).str.contains(search_id.strip(), na=False)]
-
-    # Summary bar + export
-    s1, s2, s3, s4 = st.columns([1, 1, 1, 1], vertical_alignment="bottom")
-    s1.metric("Matching customers", f"{len(filt):,}", border=True)
-    s2.metric(
-        "Avg predicted churn",
-        f"{filt['ml_probability'].mean():.1%}" if len(filt) else "—",
-        border=True,
+    # Individual Policy Analysis + Bootstrap 95% CI
+    st.subheader("Individual policy analysis & bootstrap uncertainty")
+    picked_code = st.segmented_control(
+        "Select policy",
+        options=["Policy A", "Policy B", "Policy C"],
+        default="Policy C",
+        required=True,
+        key="sim_selected_policy",
     )
-    s3.metric(
-        "Total 365d spend",
-        f"${filt['monetary'].sum():,.0f}" if len(filt) else "$0",
-        border=True,
+    prow = policy_df[policy_df["Policy Code"] == picked_code].iloc[0]
+    p_grp = selected[picked_code]
+
+    with st.grid(3, gap="small"):
+        st.metric("Customers selected", f"{int(prow['Customers targeted']):,}", border=True, height="stretch")
+        st.metric("Total spend", f"£{prow['Campaign spend (£)']:,.2f}", f"{prow['Budget utilization']:.1%} of budget", delta_color="off", border=True, height="stretch")
+        st.metric("Expected saves", f"{prow['Expected saves']:,.1f}", f"{prow['Save rate']:.2%} save rate", delta_color="off", border=True, height="stretch")
+        st.metric("Expected net profit", f"£{prow['Expected net profit (£)']:,.2f}", border=True, height="stretch")
+        roi_txt = f"{prow['ROI (%)']:,.1f}%" if pd.notna(prow["ROI (%)"]) else "N/A"
+        st.metric("Expected ROI", roi_txt, border=True, height="stretch")
+        st.metric("Simulated profit (retro.)", f"£{prow['Simulated net profit (£)']:,.2f}", border=True, height="stretch")
+
+    boot = compute_bootstrap_ci(
+        p_grp,
+        offer_cost_gbp=assump["offer_cost_gbp"],
+        save_rate=assump["save_rate"],
+        n_boot=1000,
+        seed=42,
     )
-    export_cols = [
-        "customer_id",
-        "ml_probability",
-        "risk_category",
-        "recency",
-        "frequency",
-        "monetary",
-        "avg_order",
-        "last90_spend",
-        "historical_revenue",
-        "customer_segment",
-        "recommended_action",
-        "priority_score",
-    ]
-    s4.download_button(
-        "Export filtered CSV",
-        data=dataframe_to_csv_bytes(filt[export_cols].sort_values("ml_probability", ascending=False)),
-        file_name=f"retensa_filtered_customers_{date.today().isoformat()}.csv",
-        mime="text/csv",
-        icon=":material/download:",
-        width="stretch",
-        disabled=filt.empty,
+    ci_df = pd.DataFrame(
+        [
+            ("Expected profit (£)", boot["expected_profit"]["lower"], boot["expected_profit"]["estimate"], boot["expected_profit"]["upper"]),
+            ("Simulated realized profit (£)", boot["simulated_profit"]["lower"], boot["simulated_profit"]["estimate"], boot["simulated_profit"]["upper"]),
+            ("Expected save rate", boot["expected_save_rate"]["lower"], boot["expected_save_rate"]["estimate"], boot["expected_save_rate"]["upper"]),
+            ("Simulated save rate", boot["simulated_save_rate"]["lower"], boot["simulated_save_rate"]["estimate"], boot["simulated_save_rate"]["upper"]),
+        ],
+        columns=["Metric", "95% CI Lower", "Point Estimate", "95% CI Upper"],
+    )
+    st.caption(f"Reproducible bootstrap 95% confidence intervals for **{POLICY_LABELS[picked_code]}** (1,000 resamples, seed=42).")
+    st.dataframe(
+        ci_df,
+        hide_index=True,
+        width="content",
+        column_config={
+            "95% CI Lower": st.column_config.NumberColumn(format="%.4f"),
+            "Point Estimate": st.column_config.NumberColumn(format="%.4f"),
+            "95% CI Upper": st.column_config.NumberColumn(format="%.4f"),
+        },
+        alt=f"Bootstrap 95% confidence intervals for profit and save rate under {POLICY_LABELS[picked_code]}.",
     )
 
-    if filt.empty:
-        st.info("No customers match the selected filters. Adjust one or more filter ranges to continue.")
+    # Save-rate × Margin Break-Even Heatmap
+    st.subheader("Save-rate and margin break-even heatmap")
+    srs, mgs, z_data = compute_breakeven_heatmap(
+        eval_df,
+        picked_code,
+        budget_gbp=assump["budget_gbp"],
+        offer_cost_gbp=assump["offer_cost_gbp"],
+        value_basis=assump["value_basis"],
+    )
+    with st.card(
+        f"Expected net profit (£) sensitivity — {POLICY_LABELS[picked_code]}",
+        caption="Green = profitable (> £0) · White = break-even (~£0) · Red = unprofitable (< £0)",
+    ):
+        st.echarts_chart(
+            breakeven_heatmap_option(srs, mgs, z_data),
+            height=360,
+            alt=f"Heatmap of expected net profit across save rate and profit margin combinations for {POLICY_LABELS[picked_code]}.",
+        )
+
+
+# ---------------------------------------------------------------------------
+# PAGE 3: Customer Decision Explorer
+# ---------------------------------------------------------------------------
+
+
+def page_customer_explorer() -> None:
+    bundle = get_bundle()
+    eval_df = bundle["eval_customers"]
+    assump = _current_assumptions()
+
+    st.title("Customer decision explorer", anchor=False)
+    st.caption(
+        "Inspect an actual June 2011 evaluation customer, evaluate Target vs Skip economics "
+        "under the current sidebar assumptions, and view exact LinearSHAP feature contributions."
+    )
+
+    all_ids = sorted(eval_df["customer_id"].astype(int).tolist())
+    col_pick, col_search = st.columns([2, 1])
+    search_txt = col_search.text_input("Filter customer ID", placeholder="e.g. 15749", key="cust_search_txt")
+    filtered_ids = [cid for cid in all_ids if search_txt.strip() in str(cid)] if search_txt.strip() else all_ids
+    if not filtered_ids:
+        st.warning("No evaluation customer IDs match that search.")
         return
 
-    # Interactive scatter: Value vs Churn
-    with st.card(
-        "Customer value vs churn probability",
-        icon=":material/scatter_plot:",
-        caption="Top-right customers combine high churn risk with high historical spend",
-    ) as scatter_card:
-        log_toggle = scatter_card.header_extras.toggle("Log value axis", value=True, key="ci_log_axis")
-        st.echarts_chart(
-            value_vs_churn_scatter_option(filt, use_log_value=log_toggle),
-            height=330,
-            alt="Scatter plot of 365-day customer monetary value against predicted churn probability by risk category.",
-        )
-
-    # Filterable table with row selection
-    table_cols = [
-        "customer_id",
-        "ml_probability",
-        "risk_category",
-        "recency",
-        "frequency",
-        "monetary",
-        "avg_order",
-        "historical_revenue",
-        "customer_segment",
-        "recommended_action",
-    ]
-    table_df = filt[table_cols].sort_values("ml_probability", ascending=False).reset_index(drop=True)
-    display_df = _display_prob_frame(table_df)
-    cfg = _customer_column_config()
-    cfg["ml_probability"] = st.column_config.ProgressColumn(
-        "Churn prob.", min_value=0.0, max_value=100.0, format="%.1f%%"
+    default_idx = filtered_ids.index(15749) if 15749 in filtered_ids else 0
+    selected_id = col_pick.selectbox(
+        "Select evaluation customer",
+        options=filtered_ids,
+        index=default_idx,
+        key="cust_selected_id",
     )
 
-    st.subheader("Customer directory", icon=":material/table_chart:")
-    st.caption("Select a row to open the customer intelligence profile below.")
-    event = st.dataframe(
-        display_df,
-        column_config=cfg,
-        hide_index=True,
-        height=380,
-        on_select="rerun",
-        selection_mode="single-row",
-        key="ci_table",
-        alt="Filtered customer directory with churn probability, risk tier, RFM metrics, and suggested actions.",
-    )
+    res = evaluate_customer_decision(eval_df, int(selected_id), **assump)
+    row = res["row"]
 
-    # Customer Intelligence Detail Panel
-    selected_rows = event.selection.rows if event and event.selection else []
-    default_cid = int(table_df.iloc[selected_rows[0]]["customer_id"]) if selected_rows else int(table_df.iloc[0]["customer_id"])
-    cid_list = table_df["customer_id"].astype(int).tolist()
-    chosen_cid = st.selectbox(
-        "Inspect customer profile",
-        options=cid_list,
-        index=cid_list.index(default_cid) if default_cid in cid_list else 0,
-        key="ci_profile_select",
-        help="Pick any customer from the filtered table (or click a table row above).",
-    )
-    cust_row = df[df["customer_id"] == chosen_cid].iloc[0]
-
-    with st.card(
-        f"Customer {int(chosen_cid)} intelligence profile",
-        icon=":material/person_search:",
-        caption=f"{cust_row['country']} · First order {pd.Timestamp(cust_row['first_order']).date()} · Tenure {int(cust_row['tenure_days'])} days",
-    ):
-        st.markdown(
-            f"**Classification:** {_risk_badge(cust_row['risk_category'])} · "
-            f"**Value tier:** `{cust_row['value_tier']}` · "
-            f"**Priority score:** `{cust_row['priority_score']:.1f} / 100`"
-        )
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("Churn probability", f"{cust_row['ml_probability']:.1%}")
-        m2.metric("Recency", f"{int(cust_row['recency'])} days")
-        m3.metric("365d orders", f"{int(cust_row['frequency']):,}")
-        m4.metric("365d monetary", f"${cust_row['monetary']:,.2f}")
-        m5.metric("Avg order value", f"${cust_row['avg_order']:,.2f}")
-
-        st.info(
-            f"Suggested action: **{cust_row['recommended_action']}** "
-            f"(estimated unit cost: ${cust_row['est_campaign_cost']:,.2f}; "
-            f"last 90d spend: ${cust_row['last90_spend']:,.2f}; "
-            f"baseline EV: ${cust_row['expected_value']:,.2f}).",
-            icon=":material/campaign:",
-        )
-        st.caption(explain_customer_risk(cust_row, df))
-
-        # Predictive features summary
-        feat_df = pd.DataFrame(
-            [
-                ("Recency (days since last order)", f"{int(cust_row['recency'])} days"),
-                ("Order frequency (365-day)", f"{int(cust_row['frequency'])}"),
-                ("Monetary value (365-day)", f"${cust_row['monetary']:,.2f}"),
-                ("Total units ordered (365-day)", f"{int(cust_row['total_qty']):,}"),
-                ("Average order value (365-day)", f"${cust_row['avg_order']:,.2f}"),
-                ("Recency baseline probability", f"{cust_row['baseline_probability']:.1%}"),
-                ("Observed 90d outcome (June–Aug 2011)", "Churned" if int(cust_row["churn"]) == 1 else "Retained"),
-            ],
-            columns=["Feature / Signal", "Value"],
-        )
-        p_col, t_col = st.columns([2, 3])
-        with p_col:
-            st.caption("Model inputs & evaluation record")
-            st.dataframe(feat_df, hide_index=True, alt="Predictive feature values and observed outcome for selected customer.")
-        with t_col:
-            st.caption("Recent pre-cutoff transactions (< 2011-06-01, latest 25 lines)")
-            cust_tx = (
-                tx[(tx["customer_id"] == int(chosen_cid)) & (tx["invoicedate"] < EVAL_CUTOFF)]
-                .sort_values("invoicedate", ascending=False)
-                .head(25)[["invoicedate", "invoice", "description", "quantity", "price", "revenue"]]
-            )
-            if cust_tx.empty:
-                st.caption("No cleaned pre-cutoff transaction lines found for this customer.")
-            else:
-                st.dataframe(
-                    cust_tx,
-                    hide_index=True,
-                    height=260,
-                    column_config={
-                        "invoicedate": st.column_config.DatetimeColumn("Date", format="YYYY-MM-DD"),
-                        "price": st.column_config.NumberColumn("Price", format="$%.2f"),
-                        "revenue": st.column_config.NumberColumn("Revenue", format="$%,.2f"),
-                    },
-                    alt=f"Recent pre-cutoff transaction lines for customer {int(chosen_cid)}.",
-                )
-
-
-def page_revenue_intelligence() -> None:
-    df = _get_enriched()
-    rev = compute_revenue_metrics(df)
-    risk_sum = compute_risk_summary(df)
-
-    st.title("Revenue at risk & business impact", icon=":material/paid:", anchor=False)
-    st.caption(
-        "Historical monetary exposure strictly within the 365-day observation window "
-        "(2010-06-01 to 2011-06-01). Historical spend is NOT guaranteed lost future revenue."
-    )
-
-    with st.grid(4, gap="medium"):
-        st.metric(
-            "Total 365d monetary",
-            f"${rev['total_monetary_365d']:,.0f}",
-            border=True,
-            height="stretch",
-            help="Sum of 365-day historical spend across all 4,338 evaluated customers (backtest_2.csv).",
-        )
-        st.metric(
-            "High-risk exposure",
-            f"${rev['high_risk_monetary']:,.0f}",
-            f"{rev['high_risk_share_of_monetary']:.1%} of total",
-            delta_color="off",
-            border=True,
-            height="stretch",
-        )
-        st.metric(
-            "Medium-risk exposure",
-            f"${rev['medium_risk_monetary']:,.0f}",
-            f"{rev['medium_risk_monetary'] / rev['total_monetary_365d']:.1%} of total" if rev["total_monetary_365d"] else "0%",
-            delta_color="off",
-            border=True,
-            height="stretch",
-        )
-        st.metric(
-            "High-value at risk",
-            f"{rev['high_value_at_risk_customers']:,}",
-            f"${rev['high_value_at_risk_monetary']:,.0f} spend",
-            delta_color="off",
-            border=True,
-            height="stretch",
-            help=f"High- and Medium-risk customers with 365d spend ≥ ${rev['value_threshold']:,.0f}.",
-        )
-
-    c1, c2 = st.columns(2)
-    with c1.card(
-        "Revenue exposure by risk segment",
-        icon=":material/bar_chart:",
-        caption="365-day historical spend per risk tier",
-    ):
-        st.echarts_chart(
-            revenue_exposure_bar_option(risk_sum),
-            height=290,
-            alt="Horizontal bar chart showing historical 365-day spend for High, Medium, and Low Risk segments.",
-        )
-
-    with c2.card(
-        "Segment concentration matrix",
-        icon=":material/bubble_chart:",
-        caption="Average churn probability vs average 365d spend (bubble size = customer count)",
-    ):
-        st.echarts_chart(
-            segment_bubble_option(df),
-            height=290,
-            alt="Bubble chart comparing customer segments by average churn probability and average 365-day spend.",
-        )
-
-    with st.card(
-        "Exposure breakdown table",
-        icon=":material/table_view:",
-        caption="Transparent documentation of observation-window values",
-    ):
-        st.dataframe(
-            risk_sum,
-            hide_index=True,
-            column_config={
-                "risk_category": "Risk category",
-                "customers": st.column_config.NumberColumn("Customers", format="%d"),
-                "customer_share": st.column_config.NumberColumn("Customer share", format="percent"),
-                "avg_predicted_churn": st.column_config.NumberColumn("Avg pred. churn", format="percent"),
-                "actual_churn_rate": st.column_config.NumberColumn("Actual churn", format="percent"),
-                "monetary_365d": st.column_config.NumberColumn("365d monetary", format="$%,.2f"),
-                "revenue_share": st.column_config.NumberColumn("Revenue share", format="percent"),
-                "avg_monetary": st.column_config.NumberColumn("Avg monetary", format="$%,.2f"),
-                "last90_spend": st.column_config.NumberColumn("Last 90d spend", format="$%,.2f"),
-                "high_value_customers": st.column_config.NumberColumn("High-value count", format="%d"),
-            },
-            alt="Historical revenue exposure and churn statistics aggregated by risk category.",
-        )
-
-    # Interactive Business Scenario ROI Calculator
-    st.subheader("Interactive retention scenario calculator", icon=":material/calculate:")
-    st.warning(
-        "All outputs below are **scenario-based estimates** derived from your editable assumptions. "
-        "They do not represent actual or guaranteed business outcomes.",
-        icon=":material/info:",
-    )
-
-    sc_left, sc_right = st.columns([2, 3])
-    with sc_left.container(border=True):
-        pool_choice = st.selectbox(
-            "Target customer pool",
-            options=[
-                "High Risk + High Value",
-                "All High Risk",
-                "High & Medium Risk + High Value",
-                "All At-Risk (High + Medium)",
-                "Baseline Positive-EV Cohort",
-            ],
-            index=2,
-            key="ri_pool_choice",
-        )
-        if pool_choice == "High Risk + High Value":
-            pool_df = df[(df["risk_category"] == "High Risk") & (df["value_tier"] == "High Value")]
-        elif pool_choice == "All High Risk":
-            pool_df = df[df["risk_category"] == "High Risk"]
-        elif pool_choice == "High & Medium Risk + High Value":
-            pool_df = df[df["risk_category"].isin(["High Risk", "Medium Risk"]) & (df["value_tier"] == "High Value")]
-        elif pool_choice == "All At-Risk (High + Medium)":
-            pool_df = df[df["risk_category"].isin(["High Risk", "Medium Risk"])]
-        else:
-            pool_df = df[df["expected_value"] > 0]
-
-        val_basis = st.segmented_control(
-            "Customer value basis",
-            options=["365d monetary", "90d spend", "Custom"],
-            default="90d spend",
-            required=True,
-            key="ri_value_basis",
-        )
-        if val_basis == "365d monetary":
-            avg_val = float(pool_df["monetary"].mean()) if len(pool_df) else 0.0
-            st.caption(f"Pool mean 365-day monetary value: **${avg_val:,.2f}**")
-        elif val_basis == "90d spend":
-            avg_val = float(pool_df["last90_spend"].mean()) if len(pool_df) else 0.0
-            st.caption(f"Pool mean 90-day pre-cutoff spend: **${avg_val:,.2f}**")
-        else:
-            avg_val = st.number_input(
-                "Estimated value per retained customer ($)",
-                min_value=0.0,
-                value=500.0,
-                step=25.0,
-                key="ri_custom_value",
-            )
-
-        resp_rate = st.slider(
-            "Expected campaign response rate",
-            min_value=0.0,
-            max_value=1.0,
-            step=0.05,
-            key="scenario_response_rate",
-        )
-        succ_rate = st.slider(
-            "Expected retention success rate (among responders)",
-            min_value=0.0,
-            max_value=1.0,
-            step=0.05,
-            key="scenario_success_rate",
-        )
-        cost_each = st.number_input(
-            "Campaign cost per customer ($)",
-            min_value=0.0,
-            step=1.0,
-            key="scenario_cost_per_customer",
-        )
-        margin = st.slider(
-            "Gross margin applied to preserved revenue",
-            min_value=0.05,
-            max_value=1.0,
-            step=0.05,
-            key="scenario_gross_margin",
-            help="Pipeline baseline uses 30%. Set to 100% to evaluate top-line revenue preserved.",
-        )
-
-    scenario = compute_scenario_roi(
-        selected_customers=len(pool_df),
-        avg_customer_value=avg_val,
-        response_rate=resp_rate,
-        retention_success_rate=succ_rate,
-        cost_per_customer=cost_each,
-        gross_margin=margin,
-    )
-
-    with sc_right:
-        with st.grid(3, gap="small"):
-            st.metric("Customers targeted", f"{scenario['selected_customers']:,}", border=True, height="stretch")
-            st.metric("Est. retained customers", f"{scenario['estimated_retained_customers']:,.1f}", border=True, height="stretch")
-            st.metric("Est. revenue preserved", f"${scenario['estimated_revenue_preserved']:,.0f}", border=True, height="stretch")
-            st.metric("Est. campaign cost", f"${scenario['estimated_campaign_cost']:,.0f}", border=True, height="stretch")
-            st.metric("Est. net benefit", f"${scenario['estimated_net_benefit']:,.0f}", border=True, height="stretch")
-            roi_display = f"{scenario['estimated_roi_pct']:,.1f}%" if scenario["estimated_roi_pct"] is not None else "N/A (cost = $0)"
-            st.metric(
-                "Est. ROI",
-                roi_display,
-                border=True,
-                height="stretch",
-                help="ROI = ((Estimated Benefit − Campaign Cost) / Campaign Cost) × 100.",
-            )
-
-        with st.card(
-            "Scenario financial breakdown (estimated)",
-            icon=":material/analytics:",
-            caption="Revenue preserved vs margin-adjusted benefit, cost, and net benefit",
-        ):
-            st.echarts_chart(
-                scenario_breakdown_option(scenario),
-                height=265,
-                alt="Bar chart comparing estimated revenue preserved, margin-adjusted benefit, campaign cost, and net benefit.",
-            )
-
-    with st.expander("How these calculations work (formulas & assumptions)", icon=":material/help:"):
-        st.markdown(
-            "- **Revenue at Risk (365d):** `Sum of 365-day monetary value for High- and Medium-Risk customers` (historical spend exposure, not guaranteed loss).\n"
-            "- **Estimated Retained Customers:** `Selected Customers × Response Rate × Retention Success Rate`\n"
-            "- **Estimated Revenue Preserved:** `Estimated Retained Customers × Avg Customer Value`\n"
-            "- **Estimated Benefit (Margin-Adjusted):** `Estimated Revenue Preserved × Gross Margin`\n"
-            "- **Estimated Campaign Cost:** `Selected Customers × Cost per Customer`\n"
-            "- **Estimated Net Benefit:** `Estimated Benefit − Estimated Campaign Cost`\n"
-            "- **Estimated ROI (%):** `((Estimated Benefit − Campaign Cost) / Campaign Cost) × 100` (displays `N/A` when campaign cost is `$0`)."
-        )
-
-
-# ---------------------------------------------------------------------------
-# Phase 1 Preserved Views (to be deepened in Phase 2)
-# ---------------------------------------------------------------------------
-
-
-def page_retention_strategies() -> None:
-    raw = get_raw_data()
-    df = _get_enriched()
-    policy_df, selected = compute_policy_comparison(
-        df,
-        cost=DEFAULT_COST,
-        save_rate=DEFAULT_SAVE_RATE,
-        margin=DEFAULT_MARGIN,
-        budget_pct=DEFAULT_BUDGET_PCT,
-    )
-
-    st.title("Retention strategies & campaign planning", icon=":material/campaign:", anchor=False)
-    st.caption(
-        "Prioritize who to contact first using churn risk, customer value, frequency, and recency. "
-        "Suggested campaigns are business playbooks, not proven causal interventions."
-    )
-
-    # Configurable strategy playbook & priority weights
-    with st.expander("Configure priority weights & segment playbooks", icon=":material/tune:"):
-        w1, w2, w3 = st.columns(3)
-        w1.slider("Churn probability weight", 0, 100, key="w_prob")
-        w2.slider("Monetary value weight", 0, 100, key="w_val")
-        w3.slider("Purchase frequency weight", 0, 100, key="w_freq")
-        w_sum = max(1, st.session_state.w_prob + st.session_state.w_val + st.session_state.w_freq)
-        st.caption(
-            "**Priority Score formula (percentile-rank normalized 0–100):** "
-            f"`100 × ({st.session_state.w_prob/w_sum:.0%} × PctRank(Churn Prob) + "
-            f"{st.session_state.w_val/w_sum:.0%} × PctRank(365d Monetary) + "
-            f"{st.session_state.w_freq/w_sum:.0%} × PctRank(Frequency))`"
-        )
-
-        base_matrix = pd.DataFrame(
-            [
-                {
-                    "risk_category": r,
-                    "value_tier": v,
-                    "suggested_action": DEFAULT_ACTION_MAP[(r, v)],
-                    "est_unit_cost": float(DEFAULT_COST_MAP[DEFAULT_ACTION_MAP[(r, v)]]),
-                }
-                for (r, v) in DEFAULT_ACTION_MAP
-            ]
-        )
-        edited_matrix = st.data_editor(
-            base_matrix,
-            key="strategy_matrix_editor",
-            hide_index=True,
-            disabled=["risk_category", "value_tier"],
-            column_config={
-                "risk_category": "Risk tier",
-                "value_tier": "Value tier",
-                "suggested_action": st.column_config.TextColumn("Suggested campaign"),
-                "est_unit_cost": st.column_config.NumberColumn("Est. cost / customer ($)", min_value=0.0, format="$%.2f"),
-            },
-            alt="Editable mapping of customer segments to suggested retention campaigns and unit costs.",
-        )
-        new_actions = {
-            (row.risk_category, row.value_tier): str(row.suggested_action)
-            for row in edited_matrix.itertuples()
-        }
-        new_costs = {
-            str(row.suggested_action): float(row.est_unit_cost)
-            for row in edited_matrix.itertuples()
-        }
-        st.session_state["strategy_action_map"] = new_actions
-        st.session_state["strategy_cost_map"] = new_costs
-        df = _get_enriched()
-
-    # Campaign Planning Table
-    st.subheader("Prioritized campaign planning table", icon=":material/format_list_numbered:")
-    pf1, pf2, pf3, pf4 = st.columns([2, 2, 2, 1])
-    camp_risks = pf1.pills(
-        "Filter risk tiers",
-        RISK_ORDER,
-        default=RISK_ORDER,
-        selection_mode="multi",
-        key="rs_risk_filter",
-    )
-    camp_vals = pf2.pills(
-        "Filter value tiers",
-        ["High Value", "Standard Value"],
-        default=["High Value", "Standard Value"],
-        selection_mode="multi",
-        key="rs_val_filter",
-    )
-    min_camp_prob = pf3.slider(
-        "Min churn probability",
-        min_value=0.0,
-        max_value=1.0,
-        value=0.0,
-        step=0.05,
-        key="rs_min_prob",
-    )
-    top_n = pf4.number_input(
-        "Max rows shown",
-        min_value=25,
-        max_value=len(df),
-        value=min(250, len(df)),
-        step=25,
-        key="rs_top_n",
-    )
-
-    camp_df = df.copy()
-    if camp_risks:
-        camp_df = camp_df[camp_df["risk_category"].isin(camp_risks)]
-    if camp_vals:
-        camp_df = camp_df[camp_df["value_tier"].isin(camp_vals)]
-    camp_df = camp_df[camp_df["ml_probability"] >= min_camp_prob]
-    camp_df = camp_df.sort_values("priority_score", ascending=False).head(int(top_n)).reset_index(drop=True)
-
-    camp_cols = [
-        "customer_id",
-        "risk_category",
-        "value_tier",
-        "monetary",
-        "priority_score",
-        "recommended_action",
-        "est_campaign_cost",
-        "ml_probability",
-    ]
-    if camp_df.empty:
-        st.info("No customers match the selected campaign filters.")
+    # Recommendation Banner
+    if res["decision"] == "TARGET":
+        st.success(res["reason"], title="Recommendation: TARGET", icon=":material/check_circle:")
     else:
-        camp_disp = camp_df[camp_cols].copy()
-        camp_disp["ml_probability"] = camp_disp["ml_probability"] * 100.0
-        st.caption("Select specific rows below to export a targeted outreach list, or export the full visible cohort.")
-        sel_evt = st.dataframe(
-            camp_disp,
-            hide_index=True,
-            height=360,
-            on_select="rerun",
-            selection_mode="multi-row",
-            key="rs_campaign_table",
-            column_config={
-                "customer_id": st.column_config.NumberColumn("Customer ID", format="%d", pinned=True),
-                "risk_category": "Risk level",
-                "value_tier": "Value tier",
-                "monetary": st.column_config.NumberColumn("365d value", format="$%,.2f"),
-                "priority_score": st.column_config.ProgressColumn("Priority score", min_value=0.0, max_value=100.0, format="%.1f"),
-                "recommended_action": "Suggested campaign",
-                "est_campaign_cost": st.column_config.NumberColumn("Est. cost", format="$%.2f"),
-                "ml_probability": st.column_config.ProgressColumn("Churn prob.", min_value=0.0, max_value=100.0, format="%.1f%%"),
-            },
-            alt="Prioritized customer retention campaign planning table with multi-row selection.",
-        )
+        st.warning(res["reason"], title="Recommendation: SKIP", icon=":material/cancel:")
 
-        picked_idx = sel_evt.selection.rows if sel_evt and sel_evt.selection else []
-        export_df = camp_df.iloc[picked_idx] if picked_idx else camp_df
-        total_est_cost = float(export_df["est_campaign_cost"].sum())
-
-        k1, k2, k3, k4 = st.columns([1, 1, 1, 1], vertical_alignment="bottom")
-        k1.metric("Customers in export", f"{len(export_df):,}", border=True)
-        k2.metric("Est. campaign cost", f"${total_est_cost:,.2f}", border=True)
-        k3.metric("Avg priority score", f"{export_df['priority_score'].mean():.1f}", border=True)
-        k4.download_button(
-            "Export campaign CSV" if not picked_idx else f"Export {len(picked_idx)} selected",
-            data=dataframe_to_csv_bytes(
-                export_df[
-                    [
-                        "customer_id",
-                        "risk_category",
-                        "value_tier",
-                        "customer_segment",
-                        "monetary",
-                        "last90_spend",
-                        "recency",
-                        "frequency",
-                        "ml_probability",
-                        "priority_score",
-                        "recommended_action",
-                        "est_campaign_cost",
-                    ]
-                ]
-            ),
-            file_name=f"retensa_campaign_plan_{date.today().isoformat()}.csv",
-            mime="text/csv",
-            icon=":material/download:",
-            width="stretch",
-        )
-
-    # Preserved Baseline Policy Comparison (matches outputs/retention_results.csv to 0.0)
-    st.subheader("Baseline policy benchmark (pipeline outputs)", icon=":material/compare_arrows:")
-    st.caption(
-        "Reproduces outputs/retention_results.csv exactly: 25% save rate, 30% gross margin, "
-        "$15 offer cost, 20% budget cap (867 customers)."
-    )
-    b1, b2 = st.columns([3, 2])
-    with b1.card("Expected vs simulated net profit"):
-        st.echarts_chart(
-            policy_comparison_option(policy_df),
-            height=275,
-            alt="Grouped bar chart comparing expected and simulated net profit across Heuristic, Churn Only, and Expected Value policies.",
-        )
-    with b2.card("Benchmark summary"):
-        st.dataframe(
-            policy_df,
-            hide_index=True,
-            column_config={
-                "Expected Net Profit": st.column_config.NumberColumn(format="$%,.2f"),
-                "Simulated Net Profit": st.column_config.NumberColumn(format="$%,.2f"),
-                "Average Predicted Churn": st.column_config.NumberColumn(format="percent"),
-                "Campaign Cost": st.column_config.NumberColumn(format="$%,.2f"),
-            },
-            alt="Baseline retention policy evaluation matching outputs/retention_results.csv.",
-        )
-        best = policy_df.loc[policy_df["Simulated Net Profit"].idxmax()]
-        st.success(
-            f"Best policy: **{best['Policy']}** (simulated net profit: ${best['Simulated Net Profit']:,.2f})",
-            icon=":material/check_circle:",
-        )
-
-    # Preserved downloads for all three baseline target files
-    st.caption("Download preserved pipeline target lists:")
-    d1, d2, d3 = st.columns(3)
-    d1.download_button(
-        "Expected Value list (746)",
-        data=dataframe_to_csv_bytes(raw["targets_ev"]),
-        file_name="targets_expected_value.csv",
-        mime="text/csv",
-        icon=":material/download:",
-        width="stretch",
-    )
-    d2.download_button(
-        "Heuristic list (867)",
-        data=dataframe_to_csv_bytes(raw["targets_heuristic"]),
-        file_name="targets_heuristic.csv",
-        mime="text/csv",
-        icon=":material/download:",
-        width="stretch",
-    )
-    d3.download_button(
-        "Churn Only list (867)",
-        data=dataframe_to_csv_bytes(raw["targets_churn_only"]),
-        file_name="targets_churn_only.csv",
-        mime="text/csv",
-        icon=":material/download:",
-        width="stretch",
-    )
-
-
-def page_model_intelligence() -> None:
-    st.title("Model intelligence", icon=":material/psychology:", anchor=False)
-    st.caption(
-        "Technical evaluation for analysts on the June 2011 out-of-time cohort (4,338 customers). "
-        "Reproduces src/model_training.py verbatim without altering model selection."
-    )
-
-    cls_t = st.slider(
-        "Classification threshold (affects Accuracy, Precision, Recall, F1, and Confusion Matrix)",
-        min_value=0.10,
-        max_value=0.90,
-        step=0.05,
-        key="cls_threshold",
-    )
-    diag = get_diagnostics(cls_t)
-    metrics_df = diag["metrics_table"]
-    lr_row = metrics_df[metrics_df["Model"] == "Logistic Regression"].iloc[0]
-
-    st.badge(
-        f"Exact reproduction vs predictions.csv · max abs diff: {diag['max_prob_diff']:.1e}",
-        icon=":material/verified:",
-        color="green",
-    )
-
-    with st.grid(4, gap="medium"):
-        st.metric("LR ROC-AUC", f"{lr_row['ROC-AUC']:.4f}", border=True, height="stretch")
-        st.metric("LR PR-AUC", f"{lr_row['PR-AUC']:.4f}", border=True, height="stretch")
-        st.metric("LR Brier Score", f"{lr_row['Brier Score']:.4f}", border=True, height="stretch", help="Lower is better (0.00 = perfect probability calibration).")
-        st.metric("LR F1-Score", f"{lr_row['F1-Score']:.4f}", f"Threshold {cls_t:.2f}", delta_color="off", border=True, height="stretch")
-
-    st.info(
-        f"Because **{diag['base_churn_rate']:.1%}** of evaluated customers actually churned, "
-        "a trivial classifier predicting 'everyone churns' would achieve the same accuracy with zero ranking skill. "
-        "Use **ROC-AUC**, **PR-AUC**, and **Brier Score** alongside business value metrics rather than accuracy alone.",
-        title="Why accuracy alone is insufficient for churn prediction",
-        icon=":material/info:",
-    )
-
-    with st.expander("What does this metric mean? (plain-English guide)", icon=":material/help:"):
-        st.markdown(
-            "- **Model setup:** *Recency Baseline* uses `clip(recency / 180, 0.01, 0.99)`. "
-            "*Logistic Regression* (`StandardScaler` + `LogisticRegression(C=1.0)`) uses `log1p`-transformed "
-            "`recency`, `frequency`, `monetary`, `total_qty`, and `avg_order`, trained on March 2011 and evaluated out-of-time on June 2011.\n"
-            "- **Accuracy:** Share of all customers classified correctly (churned or retained) at the chosen threshold.\n"
-            "- **Precision:** Of customers predicted to churn, what fraction actually churned?\n"
-            "- **Recall:** Of customers who actually churned, what fraction did the model identify?\n"
-            "- **F1-Score:** Harmonic mean of Precision and Recall (balances false alarms and missed churners).\n"
-            "- **ROC-AUC:** How well the model separates churned from retained customers across all thresholds (`0.50` = random, `1.00` = perfect).\n"
-            "- **PR-AUC:** Area under the Precision–Recall curve; focuses directly on finding true churners.\n"
-            "- **Brier Score:** Average squared error of predicted probabilities (**lower is better**; `0.00` = perfect probabilities).\n"
-            "- **Calibration:** Checks whether customers given a 70% churn probability actually churn about 70% of the time."
-        )
-
-    c1, c2 = st.columns([3, 2])
-    with c1.card("Model comparison metrics", icon=":material/bar_chart:"):
-        st.echarts_chart(
-            model_metrics_grouped_option(metrics_df),
-            height=290,
-            alt="Grouped bar chart comparing Recency Baseline and Logistic Regression across ranking, classification, and calibration metrics.",
-        )
-    with c2.card("Evaluation table", icon=":material/table_chart:"):
-        st.dataframe(
-            metrics_df,
-            hide_index=True,
-            column_config={
-                c: st.column_config.NumberColumn(format="%.4f")
-                for c in ["ROC-AUC", "PR-AUC", "Brier Score", "Accuracy", "Precision", "Recall", "F1-Score"]
-            },
-            alt="Full metric comparison between Recency Baseline and Logistic Regression.",
-        )
-        cm = diag["confusion_matrix_ml"]
-        st.caption(
-            f"LR Confusion Matrix @ {cls_t:.2f}: TN={int(cm[0,0]):,}, FP={int(cm[0,1]):,}, "
-            f"FN={int(cm[1,0]):,}, TP={int(cm[1,1]):,}"
-        )
-
-    c3, c4 = st.columns(2)
-    with c3.card("ROC curve", icon=":material/show_chart:", caption="True positive rate vs false positive rate"):
-        st.echarts_chart(
-            curve_comparison_option(
-                diag["roc_ml"], diag["roc_base"],
-                x_col="fpr", y_col="tpr",
-                x_name="False positive rate", y_name="True positive rate",
-                diagonal=True,
-            ),
-            height=290,
-            alt="ROC curve comparing Logistic Regression and Recency Baseline against a random diagonal.",
-        )
-    with c4.card("Precision–recall curve", icon=":material/show_chart:", caption="Precision vs recall across thresholds"):
-        st.echarts_chart(
-            curve_comparison_option(
-                diag["pr_ml"], diag["pr_base"],
-                x_col="recall", y_col="precision",
-                x_name="Recall", y_name="Precision",
-                baseline_h=diag["base_churn_rate"],
-            ),
-            height=290,
-            alt="Precision-recall curve comparing Logistic Regression and Recency Baseline against base churn prevalence.",
-        )
-
-    c5, c6 = st.columns(2)
-    with c5.card("Calibration curve (reliability diagram)", icon=":material/linear_scale:", caption="10 quantile bins — closer to diagonal is better"):
-        st.echarts_chart(
-            curve_comparison_option(
-                diag["calibration_ml"], diag["calibration_base"],
-                x_col="predicted", y_col="actual",
-                x_name="Mean predicted churn prob.", y_name="Observed churn rate",
-                diagonal=True,
-            ),
-            height=290,
-            alt="Calibration reliability curve comparing predicted churn probabilities with actual churn rates.",
-        )
-    with c6.card("Confusion matrix (Logistic Regression)", icon=":material/grid_view:", caption=f"Classification threshold = {cls_t:.2f}"):
-        st.echarts_chart(
-            confusion_matrix_option(diag["confusion_matrix_ml"]),
-            height=290,
-            alt=f"Confusion matrix heatmap for Logistic Regression at threshold {cls_t:.2f}.",
-        )
-
-    with st.card(
-        "Standardized feature coefficients (Logistic Regression)",
-        icon=":material/leaderboard:",
-        caption="Correlation signal on log1p-transformed standardized inputs — does NOT prove causation",
-    ):
-        st.echarts_chart(
-            feature_coefficients_option(diag["coefficients"]),
-            height=250,
-            alt="Horizontal bar chart of standardized Logistic Regression coefficients for the 5 RFM-derived model features.",
-        )
-        st.caption(
-            "Positive values indicate higher modeled churn odds when the feature increases (holding other features constant); "
-            "negative values indicate lower churn odds. Note: correlated features (`monetary`, `total_qty`, `avg_order`, `frequency`) "
-            "can trade off magnitude, so coefficients reflect statistical association inside this training window, not causal levers."
-        )
-
-    chart_path = OUTPUT_DIR / "calibration.png"
-    if chart_path.exists():
-        with st.expander("View original saved calibration image (outputs/calibration.png)", icon=":material/image:"):
-            st.image(
-                str(chart_path),
-                alt="Original static calibration plot generated by src/model_training.py.",
-            )
-
-
-def page_backtesting() -> None:
-    bt = get_backtest_summary()
-    df = _get_enriched()
-    risk_sum = compute_risk_summary(df)
-
-    st.title("Historical backtesting", icon=":material/history:", anchor=False)
-    st.caption(
-        "Walk-forward historical validation using 365-day observation windows and 90-day forward churn windows. "
-        "This is historical backtesting — NOT live or real-time production scoring."
-    )
-
-    st.info(
-        "Historical backtesting evaluates model performance using past customer data and future outcomes "
-        "relative to each historical cutoff. **This is not a live prediction system.**",
-        icon=":material/info:",
-    )
-
-    m_row = bt[bt["Backtest"] == "March 2011"].iloc[0]
-    j_row = bt[bt["Backtest"] == "June 2011"].iloc[0]
-    raw_bt = get_raw_data()
-    overlap_n = int(raw_bt["backtest_1"]["customer_id"].isin(raw_bt["backtest_2"]["customer_id"]).sum())
-
-    with st.grid(4, gap="medium"):
-        st.metric("Combined snapshots", f"{int(m_row['Customers'] + j_row['Customers']):,}", f"{overlap_n:,} customers in both", delta_color="off", border=True, height="stretch")
-        st.metric("March 2011 churn", f"{m_row['Actual Churn Rate']:.2%}", f"{int(m_row['Customers']):,} customers", delta_color="off", border=True, height="stretch")
-        st.metric("June 2011 churn", f"{j_row['Actual Churn Rate']:.2%}", f"{int(j_row['Customers']):,} customers", delta_color="off", border=True, height="stretch")
-        st.metric("June 2011 ML ROC-AUC", f"{j_row['ML ROC-AUC']:.4f}", f"vs {j_row['Baseline ROC-AUC']:.4f} baseline", delta_color="off", border=True, height="stretch")
-
+    # Risk Profile + Financial Breakdown
     c1, c2 = st.columns(2)
-    with c1.card("Cohort volume & churn rate comparison", icon=":material/bar_chart:"):
-        st.echarts_chart(
-            backtest_comparison_option(bt),
-            height=290,
-            alt="Stacked bar and line chart comparing retained customers, churned customers, and churn rates across March and June 2011.",
-        )
-    with c2.card("Risk segment validation (June 2011)", icon=":material/verified:", caption="Predicted churn vs observed 90-day churn by tier"):
-        st.echarts_chart(
-            risk_actual_churn_option(risk_sum),
-            height=290,
-            alt="Grouped bar chart comparing average predicted churn probability against observed churn rates for High, Medium, and Low Risk segments.",
-        )
-
-    with st.card("June 2011 risk tier validation table", icon=":material/fact_check:"):
-        st.dataframe(
-            risk_sum[["risk_category", "customers", "customer_share", "avg_predicted_churn", "actual_churn_rate", "monetary_365d"]],
-            hide_index=True,
-            column_config={
-                "risk_category": "Risk tier",
-                "customers": st.column_config.NumberColumn("Customers", format="%d"),
-                "customer_share": st.column_config.NumberColumn("Share", format="percent"),
-                "avg_predicted_churn": st.column_config.NumberColumn("Avg predicted churn", format="percent"),
-                "actual_churn_rate": st.column_config.NumberColumn("Actual 90d churn", format="percent"),
-                "monetary_365d": st.column_config.NumberColumn("365d monetary", format="$%,.2f"),
-            },
-            alt="Predicted versus actual 90-day churn rate across risk tiers on the June 2011 cohort.",
-        )
-
-    with st.card("Rolling window design (zero target leakage)", icon=":material/date_range:"):
+    with c1.card("Customer risk profile"):
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Churn probability", f"{row['ml_probability']:.1%}")
+        m2.metric("Actual outcome (retro.)", "Churned" if int(row["churn"]) == 1 else "Retained")
+        m3.metric("Segment", f"{row['segment_channel']} · {row['segment_repeat']}")
         st.table(
             {
-                "March 2011 (Training snapshot)": "Observation window: 2010-03-01 → 2011-03-01 (365d) · Churn label window: 2011-03-01 → 2011-05-30 (90d) · 4,276 customers",
-                "June 2011 (Out-of-time evaluation)": "Observation window: 2010-06-01 → 2011-06-01 (365d) · Churn label window: 2011-06-01 → 2011-08-30 (90d) · 4,338 customers",
-                "Snapshot overlap note": f"{overlap_n:,} customers appear in both rolling cutoffs; 8,614 is total snapshot rows, not unique individuals.",
+                "Customer ID": str(int(row["customer_id"])),
+                "Country": str(row["country"]),
+                "Recency (days)": f"{int(row['recency'])}",
+                "Frequency (365d orders)": f"{int(row['frequency'])}",
+                "Total units (365d)": f"{int(row['total_qty']):,}",
+                "Monetary value (365d)": f"£{row['monetary']:,.2f}",
+                "Average order value": f"£{row['avg_order']:,.2f}",
+                "Last 90d spend": f"£{row['last90_spend']:,.2f}",
             },
             border="horizontal",
-            alt="Rolling observation and churn-label windows preventing target leakage.",
+            width="content",
+            alt=f"Historical profile and predictive features for customer {int(row['customer_id'])}.",
         )
 
-    with st.card("Detailed backtesting comparison", icon=":material/table_chart:"):
-        st.dataframe(
-            bt,
-            hide_index=True,
-            column_config={
-                "Customers": st.column_config.NumberColumn(format="%d"),
-                "Churned": st.column_config.NumberColumn(format="%d"),
-                "Retained": st.column_config.NumberColumn(format="%d"),
-                "Actual Churn Rate": st.column_config.NumberColumn(format="percent"),
-                "Predicted Churn (ML)": st.column_config.NumberColumn(format="percent"),
-                "Baseline ROC-AUC": st.column_config.NumberColumn(format="%.4f"),
-                "Baseline PR-AUC": st.column_config.NumberColumn(format="%.4f"),
-                "Baseline Brier": st.column_config.NumberColumn(format="%.4f"),
-                "ML ROC-AUC": st.column_config.NumberColumn(format="%.4f"),
-                "ML PR-AUC": st.column_config.NumberColumn(format="%.4f"),
-                "ML Brier": st.column_config.NumberColumn(format="%.4f"),
-                "Total 365d Monetary": st.column_config.NumberColumn(format="$%,.2f"),
-                "Median Recency (days)": st.column_config.NumberColumn(format="%.1f"),
-                "Median Frequency": st.column_config.NumberColumn(format="%.1f"),
+    with c2.card("Expected retention value"):
+        st.table(
+            {
+                "Value basis used": res["value_basis"],
+                "Customer value input": f"£{res['selected_value']:,.2f}",
+                "Expected retained revenue": f"£{res['expected_retained_rev']:,.2f}",
+                "Expected contribution (× margin)": f"£{res['expected_contribution']:,.2f}",
+                "Offer cost": f"£{res['offer_cost_gbp']:,.2f}",
+                "Expected net value": f"£{res['expected_net_value']:,.2f}",
+                "Predicted next-90d spend (if retained)": (
+                    f"£{res['estimated_value_if_retained']:,.2f} "
+                    f"(90% PI: £{res['pi_low']:,.0f} – £{res['pi_high']:,.0f})"
+                ),
             },
-            alt="Comparison table of March 2011 training snapshot and June 2011 out-of-time evaluation metrics.",
+            border="horizontal",
+            width="content",
+            alt=f"Expected financial value breakdown for customer {int(row['customer_id'])}.",
         )
         st.caption(
-            "Note: March 2011 is the model's training snapshot, so out-of-time ML metrics are intentionally blank rather than overstated with in-sample scores."
+            "Formula: `Expected Net Value = (Churn Prob × Save Rate × Customer Value × Margin) − Offer Cost`. "
+            "Decision uses predicted probability only (never actual churn label)."
         )
 
-    st.warning(
-        "**Data & cancellation matching limitations:** "
-        "`src/backtesting.py` pairs cancelled invoices (`C*`) to their original invoice numbers inside each window, "
-        "whereas `src/data_cleaning.py` removes `C*` rows directly without removing paired original orders and parses dates with `dayfirst=True`. "
-        "Small spend reconciliation differences between `clean_transactions.csv` and `backtest_*.csv` stem from this existing pipeline behavior. "
-        "All results reflect historical 2009–2011 retail data and should not be interpreted as live production performance.",
-        title="Historical backtesting disclosures",
-        icon=":material/warning:",
-    )
-
-
-def page_reports_exports() -> None:
-    raw = get_raw_data()
-    df = _get_enriched()
-    diagnostics = get_diagnostics(0.50)
-
-    # Current scenario state from session (mirrors Revenue Intelligence assumptions)
-    hv_at_risk = df[df["risk_category"].isin(["High Risk", "Medium Risk"]) & (df["value_tier"] == "High Value")]
-    scenario = compute_scenario_roi(
-        selected_customers=len(hv_at_risk),
-        avg_customer_value=float(hv_at_risk["last90_spend"].mean()) if len(hv_at_risk) else 0.0,
-        response_rate=st.session_state.scenario_response_rate,
-        retention_success_rate=st.session_state.scenario_success_rate,
-        cost_per_customer=st.session_state.scenario_cost_per_customer,
-        gross_margin=st.session_state.scenario_gross_margin,
-    )
-
-    rep_date = date.today().isoformat()
-    reports = build_reports(
-        df,
-        raw,
-        diagnostics,
-        scenario,
-        high_threshold=st.session_state.high_risk_threshold,
-        medium_threshold=st.session_state.medium_risk_threshold,
-        value_quantile=st.session_state.value_quantile,
-        report_date=rep_date,
-    )
-
-    st.title("Reports & data export center", icon=":material/description:", anchor=False)
-    st.caption(
-        f"UTF-8 CSV exports (no index columns, full numeric precision) and a multi-sheet Excel workbook. "
-        f"Report date: {rep_date}."
-    )
-
-    # Complete Excel workbook download
-    excel_bytes = build_excel_workbook(
-        reports,
-        high_threshold=st.session_state.high_risk_threshold,
-        medium_threshold=st.session_state.medium_risk_threshold,
-        value_quantile=st.session_state.value_quantile,
-        report_date=rep_date,
-    )
+    # Individual LinearSHAP Explanation
+    shap_df = res["shap_df"]
     with st.card(
-        "Complete Excel report workbook",
-        icon=":material/table_view:",
-        caption="All 6 reports plus Assumptions & Notes in separate formatted sheets",
+        "Customer-level SHAP explanation (exact LinearSHAP, log-odds)",
+        caption=(
+            f"Base value (train logit intercept): {res['shap_base_value']:.4f} · "
+            f"Sum (base + SHAP): {res['shap_sum_logit']:.4f} · "
+            f"Implied prob: {1.0 / (1.0 + np.exp(-res['shap_sum_logit'])):.2%}"
+        ),
     ):
-        st.download_button(
-            "Download complete Excel workbook (.xlsx)",
-            data=excel_bytes,
-            file_name=f"retensa_complete_report_{rep_date}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            type="primary",
-            icon=":material/download:",
-        )
-
-    catalog = [
-        (
-            "executive_business_report",
-            "1. Executive business report",
-            "Overall customer counts, churn summary, revenue exposure, and automated observations.",
-        ),
-        (
-            "customer_risk_report",
-            "2. Customer risk report",
-            "Customer ID, churn probability, risk category, RFM metrics, and recommended actions.",
-        ),
-        (
-            "retention_campaign_report",
-            "3. Retention campaign report",
-            "Prioritized customer list with priority scores, segments, campaigns, and unit costs.",
-        ),
-        (
-            "model_performance_report",
-            "4. Model performance report",
-            "Evaluation metrics, classification threshold, and March/June 2011 backtesting rows.",
-        ),
-        (
-            "revenue_intelligence_report",
-            "5. Revenue intelligence report",
-            "Revenue exposure by risk category plus active scenario calculator assumptions and ROI.",
-        ),
-        (
-            "data_quality_report",
-            "6. Data quality report",
-            "Original and cleaned row counts, removals, duplicates, revenue totals, and wholesale flags.",
-        ),
-    ]
-
-    cols = st.columns(2)
-    for idx, (key, title, desc) in enumerate(catalog):
-        rep_df = reports[key]
-        with cols[idx % 2].card(title, caption=f"{len(rep_df):,} rows · {len(rep_df.columns)} columns"):
-            st.caption(desc)
-            st.download_button(
-                "Download CSV",
-                data=dataframe_to_csv_bytes(rep_df),
-                file_name=f"retensa_{key}_{rep_date}.csv",
-                mime="text/csv",
-                icon=":material/download:",
-                key=f"dl_{key}",
+        s_left, s_right = st.columns([3, 2])
+        with s_left:
+            st.echarts_chart(
+                customer_shap_waterfall_option(shap_df),
+                height=265,
+                alt=f"Individual LinearSHAP feature contributions to churn log-odds for customer {int(row['customer_id'])}.",
             )
-            with st.expander("Preview first 10 rows", icon=":material/preview:"):
-                preview_df = rep_df.head(10).copy()
-                if "value" in preview_df.columns and preview_df["value"].dtype == "object":
-                    preview_df["value"] = preview_df["value"].astype(str)
-                st.dataframe(
-                    preview_df,
-                    hide_index=True,
-                    alt=f"Preview of {title}.",
-                )
+        with s_right:
+            st.dataframe(
+                shap_df.sort_values("shap_value", key=np.abs, ascending=False)[
+                    ["label", "value", "shap_value", "direction"]
+                ],
+                hide_index=True,
+                column_config={
+                    "label": "Feature",
+                    "value": st.column_config.NumberColumn("Value", format="%,.2f"),
+                    "shap_value": st.column_config.NumberColumn("SHAP (log-odds)", format="%+.4f"),
+                    "direction": "Effect",
+                },
+                alt=f"Tabular SHAP contribution values for customer {int(row['customer_id'])}.",
+            )
 
 
-def page_data_quality() -> None:
-    raw = get_raw_data()
-    dq = raw["data_quality"]
-    cust = raw["customer_data"]
-    tx = raw["transactions"]
-    dq_map = dict(zip(dq["metric"], dq["value"]))
-    removed_total = int(dq_map.get("Original rows", 0) - dq_map.get("Final clean rows", 0))
-    tx_min = tx["invoicedate"].min().date()
-    tx_max = tx["invoicedate"].max().date()
-    n_countries = int(tx["country"].nunique())
+# ---------------------------------------------------------------------------
+# PAGE 4: Model Reliability & Explainability
+# ---------------------------------------------------------------------------
 
-    st.title("Data quality & platform methodology", icon=":material/fact_check:", anchor=False)
+
+def page_model_reliability() -> None:
+    bundle = get_bundle()
+    s = bundle["summary"]
+    eval_df = bundle["eval_customers"]
+    cal_bins = bundle["calibration_bins"]
+    drift_df = bundle["drift_report"]
+    drift_dist = bundle["drift_distributions"]
+    seg_audit = bundle["segment_audit"]
+
+    st.title("Model reliability & explainability", anchor=False)
     st.caption(
-        f"Online Retail II cleaned dataset · Date range: {tx_min} to {tx_max} · "
-        f"{n_countries} countries · {removed_total:,} total rows removed during cleaning."
+        "Diagnostic audit of calibration, chronological validation, seasonal drift, "
+        "segment performance, retained-customer spend forecasting, and global SHAP explanations."
     )
 
-    with st.grid(4, gap="medium"):
-        st.metric("Original rows", f"{int(dq_map.get('Original rows', 0)):,}", border=True, height="stretch")
-        st.metric("Final clean rows", f"{int(dq_map.get('Final clean rows', 0)):,}", f"{removed_total:,} removed", delta_color="off", border=True, height="stretch")
-        st.metric("Unique customers", f"{int(dq_map.get('Unique customers', 0)):,}", f"{int(dq_map.get('Wholesale customers flagged', 0))} wholesale flagged", delta_color="off", border=True, height="stretch")
-        st.metric("Clean revenue", f"${dq_map.get('Clean revenue', 0):,.2f}", "Raw file has no currency symbol", delta_color="off", border=True, height="stretch")
-
+    # A. 30-Bin Probability Calibration
+    st.subheader("A. 30-bin probability calibration")
+    cal = s["calibration"]
+    cal_tbl = pd.DataFrame(
+        [
+            {"Variant": "Raw Logistic Regression", "ECE (30-bin)": cal["raw"]["ece_30"], "Brier Score": cal["raw"]["brier"], "ROC-AUC": cal["raw"]["roc_auc"], "PR-AUC": cal["raw"]["pr_auc"]},
+            {"Variant": "Platt Calibrated (fit on Train OOF)", "ECE (30-bin)": cal["platt"]["ece_30"], "Brier Score": cal["platt"]["brier"], "ROC-AUC": cal["platt"]["roc_auc"], "PR-AUC": cal["platt"]["pr_auc"]},
+            {"Variant": "Isotonic Calibrated (fit on Train OOF)", "ECE (30-bin)": cal["isotonic"]["ece_30"], "Brier Score": cal["isotonic"]["brier"], "ROC-AUC": cal["isotonic"]["roc_auc"], "PR-AUC": cal["isotonic"]["pr_auc"]},
+        ]
+    )
     c1, c2 = st.columns([3, 2])
-    with c1.card("Transaction cleaning funnel", icon=":material/filter_alt:"):
+    with c1.card("30-bin reliability diagram"):
         st.echarts_chart(
-            data_quality_funnel_option(dq),
-            height=270,
-            alt="Horizontal bar chart showing transaction row counts remaining after each cleaning step.",
+            calibration_30bin_option(cal_bins),
+            height=300,
+            alt="30-bin reliability curve comparing Raw, Platt-calibrated, and Isotonic-calibrated churn probabilities against observed churn rates.",
         )
-    with c2.card("Cleaning metrics table", icon=":material/table_chart:"):
+    with c2.card("Before vs after calibration"):
         st.dataframe(
-            dq,
+            cal_tbl,
             hide_index=True,
-            height=270,
-            column_config={"value": st.column_config.NumberColumn("Value", format="%,.2f")},
-            alt="Full data quality report metrics from outputs/data_quality_report.csv.",
+            column_config={c: st.column_config.NumberColumn(format="%.4f") for c in ["ECE (30-bin)", "Brier Score", "ROC-AUC", "PR-AUC"]},
+            alt="30-bin ECE, Brier Score, ROC-AUC, and PR-AUC before and after post-hoc calibration.",
+        )
+        st.caption(
+            "Both Platt and Isotonic calibrators were fitted strictly on **March 2011 out-of-fold predictions** "
+            "(never on June 2011 test labels). Logistic Regression is already well-calibrated (`ECE = 0.0315`); "
+            "Platt leaves metrics essentially unchanged while Isotonic slightly reduces 30-bin ECE (`0.0290`) at a small Brier/PR-AUC trade-off."
         )
 
-    with st.card("What each cleaning step does (plain English)", icon=":material/menu_book:"):
-        st.table(
-            {
-                "Missing customer IDs (243,007 removed)": "Drops rows without a customer ID because customer-level churn cannot be tracked anonymously.",
-                "Cancelled invoices (18,744 removed)": "Removes credit/cancellation rows starting with 'C'. Note: src/backtesting.py also removes the paired original invoice inside each window.",
-                "Invalid qty / price (71 removed)": "Removes non-positive quantities or unit prices so only valid sales remain.",
-                "Missing invoice dates (0 removed)": "Checks and removes unparseable timestamps so observation cutoffs stay accurate.",
-                "Exact duplicates (26,124 removed)": "Deduplicates identical transaction lines to avoid double-counting revenue.",
-                "Wholesale flagging (59 flagged)": "Flags accounts at or above the 99th percentile of full-dataset quantity for business awareness.",
-            },
-            border="horizontal",
-            alt="Plain-English explanation of every data cleaning rule and row count removed.",
-        )
+    # B. In-Time vs Out-of-Time Validation
+    st.subheader("B. In-time vs out-of-time validation")
+    val_it = s["validation"]["in_time_cv"]
+    val_oot = s["validation"]["out_of_time"]
+    val_base = s["validation"]["baseline_oot"]
+    val_tbl = pd.DataFrame(
+        [
+            {"Evaluation": val_it["name"], "ROC-AUC": val_it["roc_auc"], "PR-AUC": val_it["pr_auc"], "Brier Score": val_it["brier"], "ECE (30-bin)": val_it["ece_30"]},
+            {"Evaluation": val_oot["name"], "ROC-AUC": val_oot["roc_auc"], "PR-AUC": val_oot["pr_auc"], "Brier Score": val_oot["brier"], "ECE (30-bin)": val_oot["ece_30"]},
+            {"Evaluation": "Delta (OOT − In-time)", "ROC-AUC": val_oot["roc_auc"] - val_it["roc_auc"], "PR-AUC": val_oot["pr_auc"] - val_it["pr_auc"], "Brier Score": val_oot["brier"] - val_it["brier"], "ECE (30-bin)": val_oot["ece_30"] - val_it["ece_30"]},
+            {"Evaluation": val_base["name"], "ROC-AUC": val_base["roc_auc"], "PR-AUC": val_base["pr_auc"], "Brier Score": val_base["brier"], "ECE (30-bin)": val_base["ece_30"]},
+        ]
+    )
+    st.dataframe(
+        val_tbl,
+        hide_index=True,
+        column_config={c: st.column_config.NumberColumn(format="%.4f") for c in ["ROC-AUC", "PR-AUC", "Brier Score", "ECE (30-bin)"]},
+        alt="In-time 5-fold CV versus out-of-time June 2011 test validation metrics and deltas.",
+    )
 
-    with st.card("Project methodology (end-to-end pipeline)", icon=":material/route:"):
-        st.table(
-            {
-                "1. Data collection": "Reads Online Retail II Excel sheets from data/online_retail_II.xlsx.",
-                "2. Data cleaning": "src/data_cleaning.py produces clean_transactions.csv, customer_data.csv, and data_quality_report.csv.",
-                "3. Feature engineering": "src/backtesting.py builds strictly historical 365-day RFM features (recency, frequency, monetary, total_qty, avg_order).",
-                "4. Model training": "src/model_training.py fits StandardScaler + LogisticRegression on log1p-transformed March 2011 features.",
-                "5. Prediction": "Generates out-of-time 90-day churn probabilities for June 2011 in outputs/predictions.csv.",
-                "6. Historical backtesting": "Evaluates performance across March 2011 (training) and June 2011 (test) cutoffs with leakage checks.",
-                "7. Business interpretation": "src/retention_strategy.py and RETENSA translate probabilities into revenue exposure, segments, and prioritized outreach.",
-            },
-            border="horizontal",
-            alt="Seven-step methodology covering the full pipeline from raw data to business decisions.",
-        )
-
-    ws = cust[cust["wholesale_flag"] == True].sort_values("total_spend", ascending=False)  # noqa: E712
-    with st.card(
-        f"Wholesale candidates flagged ({len(ws)} in full dataset)",
-        icon=":material/local_shipping:",
-        caption="Top 1% of full-dataset total quantity (2009–2011) from outputs/customer_data.csv",
-    ):
+    # C. Temporal Drift Analysis (PSI & KS)
+    st.subheader("C. Temporal drift analysis (PSI & KS)")
+    d_comp = st.segmented_control(
+        "Comparison window",
+        options=["Q4 2010 vs Q1–Q3 2010", "June 2011 vs March 2011"],
+        default="Q4 2010 vs Q1–Q3 2010",
+        required=True,
+        key="drift_comp",
+    )
+    d_sub = drift_df[drift_df["comparison"] == d_comp].sort_values("psi", ascending=False)
+    dc1, dc2 = st.columns([3, 2])
+    with dc1:
         st.dataframe(
-            ws.head(20),
+            d_sub[["feature", "baseline_median", "current_median", "psi", "ks_stat", "ks_pvalue", "psi_flag"]],
             hide_index=True,
             column_config={
-                "customer_id": st.column_config.NumberColumn("Customer ID", format="%d"),
-                "total_spend": st.column_config.NumberColumn("Total spend", format="$%,.2f"),
-                "avg_order_value": st.column_config.NumberColumn("Avg order", format="$%,.2f"),
-                "total_qty": st.column_config.NumberColumn("Total qty", format="%d"),
+                "feature": "Feature",
+                "baseline_median": st.column_config.NumberColumn("Base median", format="%,.2f"),
+                "current_median": st.column_config.NumberColumn("Comp median", format="%,.2f"),
+                "psi": st.column_config.NumberColumn("PSI", format="%.4f"),
+                "ks_stat": st.column_config.NumberColumn("KS stat", format="%.4f"),
+                "ks_pvalue": st.column_config.NumberColumn("KS p-value", format="%.2e"),
+                "psi_flag": "PSI band",
             },
-            alt="Top 20 wholesale candidate accounts flagged at the 99th percentile of quantity.",
+            alt=f"PSI and Kolmogorov-Smirnov drift statistics for {d_comp}.",
         )
+    with dc2:
+        feat_opts = d_sub["feature"].tolist()
+        pick_feat = st.selectbox("Inspect feature distribution", options=feat_opts, key="drift_feat")
+        dist_sub = drift_dist[(drift_dist["comparison"] == d_comp) & (drift_dist["feature"] == pick_feat)]
+        st.echarts_chart(
+            drift_distribution_option(
+                dist_sub,
+                str(dist_sub["base_label"].iloc[0]),
+                str(dist_sub["comp_label"].iloc[0]),
+            ),
+            height=250,
+            alt=f"Empirical distribution comparison for {pick_feat} across {d_comp}.",
+        )
+    st.caption(
+        "Statistical drift (PSI/KS) highlights distribution shifts such as holiday buying in Q4 2010 "
+        "or seasonal recency timing; it does **not** by itself prove model failure (OOT ROC-AUC remained strong at `0.7945`)."
+    )
 
-    with st.card("Data transparency & claim boundaries", icon=":material/policy:"):
+    # D. Segment-level Audit
+    st.subheader("D. Segment-level audit")
+    st.dataframe(
+        seg_audit[
+            [
+                "audit_dimension",
+                "segment",
+                "customers",
+                "churn_rate",
+                "roc_auc",
+                "pr_auc",
+                "brier_score",
+                "ev_targeted",
+                "ev_expected_save_rate",
+                "ev_simulated_save_rate",
+                "notes",
+            ]
+        ],
+        hide_index=True,
+        column_config={
+            "audit_dimension": "Audit pair",
+            "segment": "Segment",
+            "customers": st.column_config.NumberColumn("Customers", format="%d"),
+            "churn_rate": st.column_config.NumberColumn("Churn rate", format="percent"),
+            "roc_auc": st.column_config.NumberColumn("ROC-AUC", format="%.4f"),
+            "pr_auc": st.column_config.NumberColumn("PR-AUC", format="%.4f"),
+            "brier_score": st.column_config.NumberColumn("Brier", format="%.4f"),
+            "ev_targeted": st.column_config.NumberColumn("EV targeted", format="%d"),
+            "ev_expected_save_rate": st.column_config.NumberColumn("Exp. save rate", format="percent"),
+            "ev_simulated_save_rate": st.column_config.NumberColumn("Sim. save rate", format="percent"),
+            "notes": "Notes",
+        },
+        alt="Model and Expected Value policy audit across Wholesale/Retail, Single/Repeat, and UK/International segments.",
+    )
+    st.caption("Each audit pair sums strictly to **4,338** evaluation customers. Wholesale has `n = 44` (9 churned) — interpret cautiously.")
+
+    # E. Retained Customer Next-Quarter Spend Model
+    st.subheader("E. Retained-customer spend model & wholesale Q1 intervals")
+    sp = s["spend_model"]
+    ws = sp["wholesale"]
+    sm1, sm2, sm3, sm4 = st.columns(4)
+    sm1.metric("Out-of-time Log-R²", f"{sp['log_r2']:.4f}", f"Train {sp['train_n']:,} / Test {sp['test_n']:,}", delta_color="off", border=True)
+    sm2.metric("Out-of-time MAE", f"£{sp['mae_gbp']:,.2f}", f"RMSE £{sp['rmse_gbp']:,.2f}", delta_color="off", border=True)
+    sm3.metric("Overall 90% PI coverage", f"{sp['overall_pi90_coverage']:.1%}", f"Retail {sp['retail_pi90_coverage']:.1%}", delta_color="off", border=True)
+    sm4.metric("Wholesale 90% PI coverage", f"{ws['wholesale_pi90_coverage_oot']:.1%}", f"n={ws['n_wholesale_retained_eval']} retained eval", delta_color="off", border=True)
+
+    sc1, sc2 = st.columns([3, 2])
+    with sc1.card("Actual vs predicted next-90d spend (retained June 2011)"):
+        st.echarts_chart(
+            spend_actual_vs_pred_option(eval_df),
+            height=275,
+            alt="Log-scale scatter plot of actual versus predicted next-90-day spend for retained Retail and Wholesale customers.",
+        )
+    with sc2.card("Wholesale Q1 / next-quarter interval summary"):
         st.table(
             {
-                "Actual historical business data": "Cleaned Online Retail II transactions (2009-12-01 to 2011-12-09), observed 90-day churn labels, customer RFM totals, and data quality counts.",
-                "Model-generated predictions": "Out-of-time June 2011 churn probabilities from Logistic Regression (trained on March 2011) and Recency Baseline.",
-                "Estimated revenue exposure": "Historical 365-day monetary spend of High/Medium-risk customers — NOT guaranteed lost future revenue.",
-                "Simulated campaign outcomes": "ROI calculator and policy benchmark profit figures based on editable response, save-rate, margin, and unit-cost assumptions.",
-                "Actual retention results": "Not present in this historical dataset; real uplift requires controlled post-campaign measurement (e.g. A/B holdout).",
+                "Model": "Ridge (alpha=5.0), log1p target",
+                "Target horizon": "Next 90 days (£, churn == 0)",
+                "Interval method": "Segment-specific 5th–95th pct OOF residuals",
+                "Wholesale Q1 2011 total rev.": f"£{ws['wholesale_q1_2011_total_rev']:,.2f}",
+                "Wholesale Q1 2011 median rev.": f"£{ws['wholesale_q1_2011_median_rev']:,.2f}",
+                "Wholesale Q1 OOF PI90 cov.": f"{ws['wholesale_q1_oof_coverage']:.1%}",
+                "Wholesale OOT actual mean": f"£{ws['wholesale_actual_mean_next90']:,.2f}",
+                "Wholesale OOT pred. mean": f"£{ws['wholesale_pred_mean_next90']:,.2f}",
             },
             border="horizontal",
-            alt="Matrix distinguishing actual historical data, model predictions, revenue exposure, simulated scenarios, and actual retention outcomes.",
+            width="content",
+            alt="Wholesale Q1 and next-quarter spend prediction interval summary.",
         )
 
-    st.caption(
-        "Churn definition preserved from src/backtesting.py: a customer active in the preceding 365-day observation window "
-        "is labeled churned if they place no valid positive, uncancelled order in the following 90 days. "
-        "Online Retail II carries no currency unit in the raw Excel file; `$` formatting is retained from the existing dashboard."
-    )
+    # F. Global SHAP Explanation
+    st.subheader("F. Global SHAP explanation (exact LinearSHAP)")
+    sh1, sh2 = st.columns([3, 2])
+    with sh1.card("SHAP summary / beeswarm plot", caption="Sample of 1,200 June 2011 customers (seed=42)"):
+        fig = build_shap_beeswarm_figure(eval_df, sample_size=1200)
+        st.pyplot(fig, alt="SHAP beeswarm plot showing log-odds impact and feature-value direction across the evaluation population.")
+        plt.close(fig)
+    with sh2.card("Global feature importance (mean |SHAP|)"):
+        st.echarts_chart(
+            global_shap_importance_option(eval_df),
+            height=280,
+            alt="Horizontal bar chart of mean absolute SHAP values ranking feature importance.",
+        )
+        st.caption(
+            f"Exact additivity verified vs. saved `predictions.csv`: "
+            f"`max error = {s['validation']['shap_additivity_max_error']:.2e}`. "
+            "SHAP shows model attribution, not causation."
+        )
 
 
 # ---------------------------------------------------------------------------
-# Navigation
+# Entrypoint — exactly 4 primary navigation sections
 # ---------------------------------------------------------------------------
 
-_init_defaults()
 try:
-    get_raw_data()
+    bundle = get_bundle()
 except FileNotFoundError as exc:
-    st.error(
-        f"Required pipeline output file is missing: {exc}\n\n"
-        "Run the existing pipeline scripts (`src/data_cleaning.py`, `src/backtesting.py`, "
-        "`src/model_training.py`, `src/retention_strategy.py`) before launching the dashboard. "
-        "RETENSA does not substitute demo or fabricated data.",
-        title="Missing actual project data",
-        icon=":material/error:",
-    )
+    st.error(str(exc), title="Missing precomputed outputs", icon=":material/error:")
     st.stop()
 
-_render_sidebar_controls()
+_init_state(bundle["summary"]["defaults"])
 
-pages = {
-    "Analytics": [
-        st.Page(page_executive_overview, title="Executive overview", icon=":material/dashboard:", url_path="overview", default=True),
-        st.Page(page_customer_intelligence, title="Customer intelligence", icon=":material/group:", url_path="customers"),
-        st.Page(page_revenue_intelligence, title="Revenue intelligence", icon=":material/paid:", url_path="revenue"),
-    ],
-    "Strategy & Reports": [
-        st.Page(page_retention_strategies, title="Retention strategies", icon=":material/campaign:", url_path="strategies"),
-        st.Page(page_reports_exports, title="Reports & exports", icon=":material/description:", url_path="reports"),
-    ],
-    "Evaluation & System": [
-        st.Page(page_model_intelligence, title="Model intelligence", icon=":material/psychology:", url_path="models"),
-        st.Page(page_backtesting, title="Backtesting", icon=":material/history:", url_path="backtesting"),
-        st.Page(page_data_quality, title="Data quality & about", icon=":material/fact_check:", url_path="about"),
-    ],
-}
+pages = [
+    st.Page(page_executive_overview, title="Executive Overview", url_path="overview", default=True),
+    st.Page(page_policy_simulator, title="Retention Policy Simulator", url_path="simulator"),
+    st.Page(page_customer_explorer, title="Customer Decision Explorer", url_path="explorer"),
+    st.Page(page_model_reliability, title="Model Reliability & Explainability", url_path="reliability"),
+]
 
 current_page = st.navigation(pages)
+_render_sidebar_assumptions(bundle["summary"]["defaults"])
 current_page.run()
